@@ -571,56 +571,96 @@ fn same_artist(a: &str, b: &str) -> bool {
     ka == kb || ka == format!("the{kb}") || kb == format!("the{ka}")
 }
 
+const NOISE_WORDS: &[&str] = &[
+    "official", "video", "hd", "hq", "4k", "remaster", "remastered", "explicit", "clean",
+    "uncensored", "mv",
+];
+
+fn bracket_has_noise_word(inner: &str) -> bool {
+    let low = inner.to_lowercase();
+    // Flutter `\b(?:official|video|hd|hq|4k|remaster(?:ed)?|explicit|clean|uncensored|mv|m/v|music video)\b`
+    let mut word = String::new();
+    let mut words: Vec<String> = Vec::new();
+    for ch in low.chars() {
+        if ch.is_alphanumeric() || ch == '_' {
+            word.push(ch);
+        } else {
+            if !word.is_empty() {
+                words.push(std::mem::take(&mut word));
+            }
+        }
+    }
+    if !word.is_empty() {
+        words.push(word);
+    }
+    words.iter().any(|w| NOISE_WORDS.contains(&w.as_str())) || low.contains("m/v")
+}
+
+/// 1:1 with Flutter `_baseTitle`: drop noise brackets, then everything from a `feat.`/`ft.`/`featuring`
+/// marker through the next closing bracket (or end of string), then `videoMatchClean`.
 fn strip_noise_brackets(raw: &str) -> String {
-    const NOISE: &[&str] = &[
-        "official",
-        "video",
-        "hd",
-        "hq",
-        "4k",
-        "remaster",
-        "remastered",
-        "explicit",
-        "clean",
-        "uncensored",
-        "mv",
-        "m/v",
-        "music video",
-    ];
     let chars: Vec<char> = raw.chars().collect();
-    let mut out = String::new();
+    let mut stage1 = String::new();
     let mut i = 0;
     while i < chars.len() {
         if chars[i] == '(' || chars[i] == '[' {
-            let close = if chars[i] == '(' { ')' } else { ']' };
-            if let Some(rel) = chars[i + 1..].iter().position(|&c| c == close) {
+            if let Some(rel) = chars[i + 1..].iter().position(|&c| c == ')' || c == ']') {
                 let inner: String = chars[i + 1..i + 1 + rel].iter().collect();
-                let low = inner.to_lowercase();
-                let is_noise = NOISE.iter().any(|n| low.contains(n));
-                let is_feat = low.trim_start().starts_with("feat")
-                    || low.trim_start().starts_with("ft.")
-                    || low.trim_start().starts_with("ft ");
-                if is_noise || is_feat {
-                    out.push(' ');
+                if bracket_has_noise_word(&inner) {
+                    stage1.push(' ');
                     i += rel + 2;
                     continue;
                 }
             }
         }
-        out.push(chars[i]);
+        stage1.push(chars[i]);
         i += 1;
     }
-    // Strip trailing bare feat. ...
-    let lower = out.to_lowercase();
-    for marker in &[" featuring ", " feat. ", " feat ", " ft. ", " ft "] {
-        if let Some(pos) = lower.find(marker) {
-            out.truncate(pos);
-            break;
+    let s: Vec<char> = stage1.chars().collect();
+    let lower: Vec<char> = stage1.to_lowercase().chars().collect();
+    let mut out = String::new();
+    let mut j = 0;
+    while j < s.len() {
+        let prev_boundary = j == 0 || !(lower.get(j - 1).map_or(false, |c| c.is_alphanumeric() || *c == '_'));
+        let mut matched_len = 0usize;
+        if prev_boundary && lower.len() == s.len() {
+            for kw in ["featuring", "feat", "ft"] {
+                let k: Vec<char> = kw.chars().collect();
+                if lower[j..].starts_with(&k) {
+                    let mut p = j + k.len();
+                    if p < lower.len() && lower[p] == '.' {
+                        p += 1;
+                    }
+                    if p < lower.len() && lower[p].is_whitespace() {
+                        while p < s.len() && s[p] != ')' && s[p] != ']' {
+                            p += 1;
+                        }
+                        if p < s.len() {
+                            p += 1;
+                        }
+                        matched_len = p - j;
+                        break;
+                    }
+                }
+            }
+        }
+        if matched_len > 0 {
+            // also drop one optional opening bracket just before the marker
+            while out.ends_with(' ') {
+                out.pop();
+            }
+            if out.ends_with('(') || out.ends_with('[') {
+                out.pop();
+            }
+            out.push(' ');
+            j += matched_len;
+        } else {
+            out.push(s[j]);
+            j += 1;
         }
     }
     video_match_clean(&out)
 }
-
 fn is_official_video(cand: &VideoCandidate) -> bool {
     if let Some(mv_type) = cand.music_video_type.as_deref() {
         if mv_type == "MUSIC_VIDEO_TYPE_ATV" {
@@ -924,6 +964,11 @@ pub fn find_music_video(
     duration_ms: i64,
     force: bool,
 ) -> Result<MusicVideoMatchResult, String> {
+    // One-time purge: matching rules now mirror Flutter 1:1, so drop matches made by the older looser rules.
+    if db.get_setting("mv_match_rules").ok().flatten().as_deref() != Some("flutter-v1") {
+        let _ = db.clear_music_video_matches();
+        let _ = db.set_setting("mv_match_rules", "flutter-v1");
+    }
     if !force && !track_id.trim().is_empty() {
         if let Some(cached) = db.get_music_video_match(track_id)? {
             if cached.is_empty() {

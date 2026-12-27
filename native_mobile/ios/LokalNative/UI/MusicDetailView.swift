@@ -61,15 +61,31 @@ struct MusicDetailView: View {
 
     private var localTracks: [Track] {
         let ak = norm(artistName)
+        let primaryAk = splitArtistCredits(artistName).first.map(norm) ?? ak
         let tk = norm(titleText)
         if isArtist {
             return app.tracks.filter {
                 let a = norm($0.artist)
-                return a == ak || a.contains(ak)
+                return a == ak || a.contains(ak) || splitArtistCredits($0.artist).contains(where: { norm($0) == ak })
             }.sorted { $0.playCount > $1.playCount }
         }
-        return app.tracks.filter {
-            norm($0.album) == tk && (ak.isEmpty || norm($0.artist) == ak || norm($0.artist).contains(ak))
+        // Issue #688: match every track belonging to the album (including tracks listing featured/collab artists!)
+        let matchingFolders = Set(app.tracks.compactMap { tr -> String? in
+            guard norm(tr.album) == tk else { return nil }
+            let f = tr.folderPath.replacingOccurrences(of: "\\", with: "/").trimmingCharacters(in: CharacterSet(charactersIn: "/")).lowercased()
+            guard !f.isEmpty && f != "music" else { return nil }
+            if primaryAk.isEmpty || splitArtistCredits(tr.artist).contains(where: { norm($0) == primaryAk }) {
+                return f
+            }
+            return nil
+        })
+        return app.tracks.filter { tr in
+            guard norm(tr.album) == tk else { return false }
+            let f = tr.folderPath.replacingOccurrences(of: "\\", with: "/").trimmingCharacters(in: CharacterSet(charactersIn: "/")).lowercased()
+            return primaryAk.isEmpty ||
+                norm(tr.artist) == ak ||
+                splitArtistCredits(tr.artist).contains(where: { norm($0) == primaryAk }) ||
+                (!f.isEmpty && matchingFolders.contains(f))
         }
     }
 

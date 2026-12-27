@@ -155,16 +155,33 @@ fun MusicDetailScreen(
 
     val localTracks = remember(state.tracks, destination) {
         val wantedArtist = normKey(artistName)
+        val wantedPrimary = splitArtistCredits(artistName).firstOrNull()?.let(::normKey).orEmpty()
         val wantedTitle = normKey(title)
         if (isArtist) {
             state.tracks.filter {
                 val a = normKey(it.artist)
-                a == wantedArtist || a.contains(wantedArtist)
+                a == wantedArtist || a.contains(wantedArtist) ||
+                    splitArtistCredits(it.artist).any { c -> normKey(c) == wantedArtist }
             }.sortedByDescending { it.playCount }
         } else {
+            // Issue #688: include every track from the same album (even tracks listing featured/collab artists!)
+            val matchingFolders = state.tracks
+                .filter {
+                    normKey(it.album) == wantedTitle &&
+                        it.folderPath.isNotBlank() &&
+                        !it.folderPath.equals("Music", ignoreCase = true) &&
+                        (wantedPrimary.isEmpty() || splitArtistCredits(it.artist).any { c -> normKey(c) == wantedPrimary })
+                }
+                .map { it.folderPath.replace('\\', '/').trimEnd('/').lowercase() }
+                .toSet()
             state.tracks.filter {
-                normKey(it.album) == wantedTitle &&
-                    (wantedArtist.isEmpty() || normKey(it.artist) == wantedArtist || normKey(it.artist).contains(wantedArtist))
+                val trackFolder = it.folderPath.replace('\\', '/').trimEnd('/').lowercase()
+                normKey(it.album) == wantedTitle && (
+                    wantedPrimary.isEmpty() ||
+                        normKey(it.artist) == wantedArtist ||
+                        splitArtistCredits(it.artist).any { c -> normKey(c) == wantedPrimary } ||
+                        (trackFolder.isNotBlank() && trackFolder in matchingFolders)
+                    )
             }
         }
     }
@@ -343,6 +360,13 @@ fun MusicDetailScreen(
             listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 380
         }
     }
+    // Issue #689: fade stationary hero smoothly to 0 as user scrolls past it so corners never peek behind song rows!
+    val heroAlpha by remember(heroHeight) {
+        derivedStateOf {
+            if (listState.firstVisibleItemIndex > 0) 0f
+            else (1f - (listState.firstVisibleItemScrollOffset / (heroHeight.value * 2.4f))).coerceIn(0f, 1f)
+        }
+    }
 
     fun playEntry(entry: MergedTrackEntry, queue: List<MergedTrackEntry>) {
         if (entry.owned != null) {
@@ -394,6 +418,7 @@ fun MusicDetailScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(heroHeight)
+                .graphicsLayer { alpha = heroAlpha }
         ) {
             if (!heroImageUrl.isNullOrBlank()) {
                 AsyncImage(
@@ -773,10 +798,15 @@ fun MusicDetailScreen(
                 } else {
                     SwipeAction(Icons.AutoMirrored.Filled.PlaylistAdd, "Add to queue", palette.accent, doAddQueue)
                 }
-                SwipeActionRow(
-                    startToEnd = swipeRightAction,
-                    endToStart = swipeLeftAction
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(palette.obsidianBg)
                 ) {
+                    SwipeActionRow(
+                        startToEnd = swipeRightAction,
+                        endToStart = swipeLeftAction
+                    ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -830,6 +860,7 @@ fun MusicDetailScreen(
                             Icon(Icons.Default.MoreVert, "More", tint = palette.textMuted, modifier = Modifier.size(18.dp))
                         }
                     }
+                }
                 }
                 }
             }

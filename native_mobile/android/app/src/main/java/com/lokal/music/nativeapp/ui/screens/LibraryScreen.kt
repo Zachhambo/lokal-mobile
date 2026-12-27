@@ -1,6 +1,9 @@
 package com.lokal.music.nativeapp.ui.screens
 
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -41,6 +44,7 @@ import com.lokal.music.nativeapp.model.LibrarySortOrder
 import com.lokal.music.nativeapp.model.Playlist
 import com.lokal.music.nativeapp.model.Track
 import com.lokal.music.nativeapp.model.formatTrackSpec
+import com.lokal.music.nativeapp.model.splitArtistCredits
 import com.lokal.music.nativeapp.ui.components.AppleCoverFlow
 import com.lokal.music.nativeapp.ui.components.LokalGlassCircleButton
 import com.lokal.music.nativeapp.ui.components.TrackArtwork
@@ -51,6 +55,7 @@ import com.lokal.music.nativeapp.ui.theme.LokalRadius
 import com.lokal.music.nativeapp.ui.theme.LokalType
 import com.lokal.music.nativeapp.ui.theme.ambientColorForSeed
 import com.lokal.music.nativeapp.ui.theme.lokalSurface
+import kotlinx.coroutines.launch
 
 private enum class LibrarySectionTab(val label: String) {
     ALBUMS("Albums"),
@@ -105,6 +110,8 @@ fun LibraryScreen(
     onOpenDetail: (DetailDestination) -> Unit
 ) {
     val palette = LocalLokalPalette.current
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val scope = rememberCoroutineScope()
     var section by remember { mutableStateOf(LibrarySectionTab.ALBUMS) }
     var albumViewCoverFlow by remember { mutableStateOf(false) }
     var qualityFilter by remember { mutableStateOf(QualityFilter.ALL) }
@@ -151,20 +158,35 @@ fun LibraryScreen(
         }
     }
 
-    // Merge local albums + saved online albums (honoring selected LibrarySortOrder)
+    // Merge local albums + saved online albums (Issue #688: group by normalized album + primary artist / folder so features don't split albums!)
     val localAlbums = remember(state.tracks, state.librarySortOrder) {
-        val map = LinkedHashMap<String, MutableList<Track>>()
+        val buckets = LinkedHashMap<String, MutableList<Track>>()
+        val albumFolderToKey = HashMap<String, String>()
         state.tracks.forEach { t ->
-            val key = "${t.album.ifBlank { "Unknown Album" }}__${t.artist.ifBlank { "Unknown Artist" }}"
-            map.getOrPut(key) { mutableListOf() }.add(t)
+            val albTitle = t.album.ifBlank { "Unknown Album" }
+            val normAlb = albTitle.trim().lowercase()
+            val primaryArt = splitArtistCredits(t.artist).firstOrNull()?.trim()?.lowercase()
+                ?: t.artist.ifBlank { "Unknown Artist" }.trim().lowercase()
+            val normFolder = t.folderPath.replace('\\', '/').trimEnd('/').lowercase()
+            val folderKey = if (normFolder.isNotBlank() && normFolder != "music") "$normAlb||$normFolder" else null
+            val existingKey = folderKey?.let { albumFolderToKey[it] }
+            val key = existingKey ?: "$normAlb||$primaryArt"
+            if (folderKey != null) albumFolderToKey.putIfAbsent(folderKey, key)
+            buckets.getOrPut(key) { mutableListOf() }.add(t)
         }
-        val list = map.entries.map { (key, trs) ->
+        val list = buckets.entries.map { (key, trs) ->
             val first = trs.first()
+            val displayArtist = trs
+                .mapNotNull { splitArtistCredits(it.artist).firstOrNull()?.takeIf { n -> n.isNotBlank() } }
+                .groupingBy { it }
+                .eachCount()
+                .maxByOrNull { it.value }?.key
+                ?: first.artist.ifBlank { "Unknown Artist" }
             CoverFlowAlbum(
                 key = key,
                 album = first.album.ifBlank { "Unknown Album" },
-                artist = first.artist.ifBlank { "Unknown Artist" },
-                year = first.year,
+                artist = displayArtist,
+                year = trs.map { it.year }.filter { it > 0 }.maxOrNull() ?: first.year,
                 artworkUri = trs.firstOrNull { !it.artworkUri.isNullOrBlank() }?.artworkUri,
                 tracks = trs,
                 specSummary = formatTrackSpec(first)
@@ -1172,20 +1194,67 @@ fun LibraryScreen(
                 // PLAYLISTS (opens FULL-SCREEN Playlist view — no modal popup!)
                 LibrarySectionTab.PLAYLISTS -> {
                     val likedTracks = remember(state.tracks) { state.tracks.filter { it.liked } }
+                    val m3uLauncher = rememberLauncherForActivityResult(
+                        contract = ActivityResultContracts.OpenDocument()
+                    ) { uri ->
+                        if (uri != null) {
+                            scope.launch {
+                                val displayName = runCatching {
+                                    context.contentResolver.query(
+                                        uri,
+                                        arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),
+                                        null, null, null
+                                    )?.use { c ->
+                                        if (c.moveToFirst()) c.getString(0) else null
+                                    }
+                                }.getOrNull()?.substringBeforeLast('.') ?: "Imported Playlist"
+                                val text = runCatching {
+                                    context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                                }.getOrNull().orEmpty()
+                                if (text.isBlank()) {
+                                    Toast.makeText(context, "Selected playlist file is empty.", Toast.LENGTH_SHORT).show()
+                                } else {
+                                    val (matched, total) = controller.importM3uPlaylist(displayName, text)
+                                    val msg = if (matched > 0) {
+                                        "Imported \"$displayName\" ($matched / $total songs matched)"
+                                    } else {
+                                        "No matching local songs found in $total entries."
+                                    }
+                                    Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                                }
+                            }
+                        }
+                    }
                     LazyColumn(
                         contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 12.dp, bottom = 175.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         item {
-                            Button(
-                                onClick = { showCreatePlaylist = true },
-                                colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.onAccent),
-                                shape = RoundedCornerShape(50),
-                                modifier = Modifier.fillMaxWidth()
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                Icon(Icons.Default.Add, null, modifier = Modifier.size(17.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("New Playlist", fontWeight = FontWeight.SemiBold)
+                                Button(
+                                    onClick = { showCreatePlaylist = true },
+                                    colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.onAccent),
+                                    shape = RoundedCornerShape(50),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(Icons.Default.Add, null, modifier = Modifier.size(17.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("New Playlist", fontWeight = FontWeight.SemiBold)
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        m3uLauncher.launch(arrayOf("audio/x-mpegurl", "application/vnd.apple.mpegurl", "text/*", "*/*"))
+                                    },
+                                    shape = RoundedCornerShape(50),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(Icons.Default.FileUpload, null, modifier = Modifier.size(17.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Import .m3u", fontWeight = FontWeight.SemiBold)
+                                }
                             }
                         }
 
@@ -1338,6 +1407,8 @@ private fun PlaylistFullScreenView(
     onDeletePlaylist: (() -> Unit)?
 ) {
     val palette = LocalLokalPalette.current
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val scope = rememberCoroutineScope()
     var showMenu by remember { mutableStateOf(false) }
     var showRename by remember { mutableStateOf(false) }
     var renameDraft by remember(title) { mutableStateOf(title) }

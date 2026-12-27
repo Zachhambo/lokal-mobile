@@ -338,27 +338,43 @@ pub fn resolve_motion_cover(
         .map(|(_, _, _, _, _, _, ts)| now_ms - ts < 7 * 24 * 3600 * 1000i64)
         .unwrap_or(false);
 
+    let has_sp_cookie = db
+        .get_setting("spotify_cookie")
+        .ok()
+        .flatten()
+        .map(|s| !s.trim().is_empty())
+        .unwrap_or(false);
+
     if let Ok(Some((url, vurl, src, is_canvas, is_hls, local_path, updated_at))) = db.get_motion_art(&db_track_key) {
-        let src_enabled = enabled_sources.iter().any(|s| s == &src);
         let age_ms = now_ms - updated_at;
-        let has_local_file = local_path
-            .as_deref()
-            .map(|lp| Path::new(lp.strip_prefix("file://").unwrap_or(lp)).is_file())
-            .unwrap_or(false);
-        let fresh_enough = has_local_file || age_ms < 30 * 24 * 3600 * 1000i64;
-        if src_enabled && fresh_enough {
-            let materialized = materialize_cached(url, vurl, src, is_canvas, is_hls, local_path);
-            let satisfied = if prefer_spotify_canvas {
-                is_canvas || spotify_recently_verified_miss
-            } else {
-                true
-            };
-            if satisfied {
-                motion_cache().lock().insert(cache_key, (Instant::now(), Some(materialized.clone())));
-                return Some(materialized);
+        // Persisted negative miss: skip re-querying all 5 providers for 7 days!
+        if src == "none" && age_ms < 7 * 24 * 3600 * 1000i64 {
+            let need_spotify_recheck = prefer_spotify_canvas && has_sp_cookie && !spotify_recently_verified_miss;
+            if !need_spotify_recheck {
+                motion_cache().lock().insert(cache_key, (Instant::now(), None));
+                return None;
             }
-            // Keep as instant fallback if Spotify Canvas lookup finds nothing!
-            cached_fallback = Some(materialized);
+        } else {
+            let src_enabled = enabled_sources.iter().any(|s| s == &src);
+            let has_local_file = local_path
+                .as_deref()
+                .map(|lp| Path::new(lp.strip_prefix("file://").unwrap_or(lp)).is_file())
+                .unwrap_or(false);
+            let fresh_enough = has_local_file || age_ms < 30 * 24 * 3600 * 1000i64;
+            if src_enabled && fresh_enough && !url.is_empty() {
+                let materialized = materialize_cached(url, vurl, src, is_canvas, is_hls, local_path);
+                let satisfied = if prefer_spotify_canvas {
+                    is_canvas || spotify_recently_verified_miss
+                } else {
+                    true
+                };
+                if satisfied {
+                    motion_cache().lock().insert(cache_key, (Instant::now(), Some(materialized.clone())));
+                    return Some(materialized);
+                }
+                // Keep as instant fallback if Spotify Canvas lookup finds nothing!
+                cached_fallback = Some(materialized);
+            }
         }
     }
 
@@ -372,12 +388,6 @@ pub fn resolve_motion_cover(
         .get("expiresAtMs")
         .and_then(|v| v.as_i64())
         .map(|exp| exp > now_ms + 60_000)
-        .unwrap_or(false);
-    let has_sp_cookie = db
-        .get_setting("spotify_cookie")
-        .ok()
-        .flatten()
-        .map(|s| !s.trim().is_empty())
         .unwrap_or(false);
     let sp_access = spotify_access_token
         .filter(|s| !s.is_empty())
@@ -528,8 +538,11 @@ pub fn resolve_motion_cover(
         }
     }
 
-    // Never poison RAM cache if Spotify is connected & enabled but waiting on WebView token minting.
+    // Never poison RAM or SQLite cache if Spotify is connected & enabled but waiting on WebView token minting.
     if !(waiting_on_spotify_mint && (found.is_none() || prefer_spotify_canvas)) {
+        if found.is_none() {
+            let _ = db.put_motion_art(&db_track_key, "", None, "none", false, false, None);
+        }
         let mut guard = motion_cache().lock();
         if guard.len() > 500 {
             guard.clear();

@@ -272,26 +272,18 @@ fun NowPlayingFullSheet(
     }
     val skipState = rememberSwipeToSkipState()
     val haptic = LocalHapticFeedback.current
-    var likeBurst by remember { mutableStateOf(false) }
-    LaunchedEffect(likeBurst) {
-        if (likeBurst) {
-            delay(650)
-            likeBurst = false
+    var likeBurstKind by remember { mutableIntStateOf(0) } // 0 none, 1 like, 2 unlike
+    var likeBurstNonce by remember { mutableIntStateOf(0) }
+    LaunchedEffect(likeBurstNonce) {
+        if (likeBurstNonce > 0) {
+            delay(1150)
+            likeBurstKind = 0
         }
     }
-    val heartAlpha by animateFloatAsState(
-        targetValue = if (likeBurst) 1f else 0f,
-        animationSpec = tween(if (likeBurst) 80 else 220),
-        label = "likeHeartAlpha"
-    )
-    val heartScale by animateFloatAsState(
-        targetValue = if (likeBurst) 1f else 0.4f,
-        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
-        label = "likeHeartScale"
-    )
     val likeFromArtwork = {
         state.currentTrack?.let { t ->
-            if (!t.liked) likeBurst = true
+            likeBurstKind = if (!t.liked) 1 else 2
+            likeBurstNonce++
             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
             controller.toggleLike(t.id)
         }
@@ -329,6 +321,8 @@ fun NowPlayingFullSheet(
 
     // Full-bleed cover: no sliding screen, the artwork crossfades (Flutter behaviour).
     val inPlaceSwipeModifier = Modifier.swipeToSkipInPlace(
+        canNext = canSwipeNext,
+        canPrevious = canSwipePrev,
         onNext = { controller.nextTrack() },
         onPrevious = { controller.previousTrack() },
         onCommitted = { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove) }
@@ -444,7 +438,7 @@ fun NowPlayingFullSheet(
         var motionEverSettled by remember(track?.id) { mutableStateOf(false) }
         LaunchedEffect(isSheetSettled, track?.id) {
             if (isSheetSettled) {
-                delay(80L)
+                delay(320L)
                 motionEverSettled = true
             }
         }
@@ -531,13 +525,16 @@ fun NowPlayingFullSheet(
                                 interactionSource = remember { MutableInteractionSource() },
                                 indication = null,
                                 onClick = { clearViewHidden = !clearViewHidden },
-                                onDoubleClick = { toggleFullscreenCover() }
+                                onDoubleClick = likeFromArtwork
                             )
                         } else {
                             Modifier
                         }
                     )
             ) {
+                if (likeBurstKind != 0) {
+                    LikeBurstOverlay(kind = likeBurstKind, nonce = likeBurstNonce, modifier = Modifier.fillMaxSize().zIndex(5f))
+                }
                 Crossfade(
                     targetState = track.artworkUri,
                     animationSpec = tween(durationMillis = 800),
@@ -990,23 +987,10 @@ fun NowPlayingFullSheet(
                                                                     onDoubleClick = likeFromArtwork
                                                                 )
                                                         ) {
-                                                            if (isActivePage && heartAlpha > 0f) {
-                                                                Icon(
-                                                                    imageVector = Icons.Default.Favorite,
-                                                                    contentDescription = null,
-                                                                    tint = Color.White,
-                                                                    modifier = Modifier
-                                                                        .align(Alignment.Center)
-                                                                        .zIndex(1f)
-                                                                        .size(92.dp)
-                                                                        .graphicsLayer {
-                                                                            alpha = heartAlpha
-                                                                            scaleX = heartScale
-                                                                            scaleY = heartScale
-                                                                        }
-                                                                )
-                                                            }
-                                                            ResponsiveTrackArtwork(
+                                                            if (isActivePage && likeBurstKind != 0) {
+                                                            LikeBurstOverlay(kind = likeBurstKind, nonce = likeBurstNonce, modifier = Modifier.fillMaxSize().zIndex(2f))
+                                                        }
+                                                        ResponsiveTrackArtwork(
                                                                 artworkUri = pageTrack.artworkUri,
                                                                 cornerRadius = LokalRadius.Lg,
                                                                 seed = "${pageTrack.artist}:${pageTrack.album}",
@@ -4726,6 +4710,107 @@ private fun PlayerAppearanceQuickSheet(
                     )
                 }
             }
+        }
+    }
+}
+
+
+// ---- 1:1 port of Desktop Electron `LikeBurst.jsx` (heart pop + ring + sparks / cracked heart shake & drop) ----
+private val LIKE_SPARKS = arrayOf(
+    floatArrayOf(-90f, 11f, 1.1f), floatArrayOf(-50f, 9.5f, 0.8f), floatArrayOf(-130f, 9.5f, 0.8f),
+    floatArrayOf(-15f, 8f, 0.65f), floatArrayOf(-165f, 8f, 0.65f), floatArrayOf(-70f, 6.5f, 0.55f),
+    floatArrayOf(-110f, 6.5f, 0.55f), floatArrayOf(20f, 6f, 0.5f)
+)
+
+private fun kf(t: Float, times: FloatArray, vals: FloatArray): Float {
+    if (t <= times.first()) return vals.first()
+    for (i in 1 until times.size) {
+        if (t <= times[i]) {
+            val f = ((t - times[i - 1]) / (times[i] - times[i - 1])).coerceIn(0f, 1f)
+            return vals[i - 1] + (vals[i] - vals[i - 1]) * f
+        }
+    }
+    return vals.last()
+}
+
+@Composable
+internal fun LikeBurstOverlay(kind: Int, nonce: Int, modifier: Modifier = Modifier) {
+    val progress = remember(nonce) { androidx.compose.animation.core.Animatable(0f) }
+    val reduced = LocalReducedMotion.current
+    LaunchedEffect(nonce) {
+        progress.animateTo(1f, tween(if (kind == 2) 950 else 1050, easing = androidx.compose.animation.core.LinearEasing))
+    }
+    val accent = LocalLokalPalette.current.accent
+    val p = progress.value
+    BoxWithConstraints(modifier = modifier, contentAlignment = Alignment.Center) {
+        val base = minOf(maxWidth, maxHeight)
+        val rem = 16.dp
+        if (kind == 2) {
+            val heartSize = base * 0.34f
+            val alpha = kf(p, floatArrayOf(0f, 0.18f, 0.6f, 1f), floatArrayOf(0f, 1f, 1f, 0f))
+            val scale = if (reduced) 1f else kf(p, floatArrayOf(0f, 0.18f, 0.6f, 1f), floatArrayOf(1.2f, 1f, 1f, 0.8f))
+            val dropY = if (reduced) 0f else kf(p, floatArrayOf(0f, 0.18f, 0.6f, 1f), floatArrayOf(0f, 0f, 4f, 44f))
+            val rot = if (reduced) 0f else kf(p, floatArrayOf(0f, 0.18f, 0.6f, 1f), floatArrayOf(0f, 0f, -4f, 10f))
+            val shakeT = ((p * 0.95f - 0.15f) / 0.42f).coerceIn(0f, 1f)
+            val shake = if (reduced) 0f else kf(shakeT, floatArrayOf(0f, 1f / 6f, 2f / 6f, 3f / 6f, 4f / 6f, 5f / 6f, 1f), floatArrayOf(0f, -9f, 9f, -6f, 6f, -2f, 0f))
+            Icon(
+                Icons.Default.HeartBroken, null, tint = Color.White,
+                modifier = Modifier
+                    .size(heartSize)
+                    .graphicsLayer {
+                        this.alpha = alpha
+                        scaleX = scale; scaleY = scale
+                        translationX = shake.dp.toPx()
+                        translationY = dropY.dp.toPx()
+                        rotationZ = rot
+                    }
+            )
+        } else {
+            if (!reduced) {
+                val ringP = (p / 0.714f).coerceIn(0f, 1f)
+                val ringScale = 0.5f + 2.5f * ringP
+                Box(
+                    modifier = Modifier
+                        .size(base * 0.30f)
+                        .graphicsLayer { scaleX = ringScale; scaleY = ringScale; alpha = 0.9f * (1f - ringP) }
+                        .border(2.dp, Color.White.copy(alpha = 0.7f), CircleShape)
+                )
+                for (s in LIKE_SPARKS) {
+                    val sp = ((p - 0.1f / 1.05f) / (0.85f / 1.05f)).coerceIn(0f, 1f)
+                    if (sp > 0f && sp < 1f) {
+                        val rad = Math.toRadians(s[0].toDouble())
+                        val dist = s[1]
+                        val sparkScale = if (sp < 0.5f) sp / 0.5f else 1f - 0.3f * ((sp - 0.5f) / 0.5f)
+                        val sparkAlpha = if (sp < 0.5f) sp / 0.5f else 1f - (sp - 0.5f) / 0.5f
+                        Icon(
+                            Icons.Default.Favorite, null, tint = accent,
+                            modifier = Modifier
+                                .size(rem * s[2])
+                                .graphicsLayer {
+                                    translationX = (kotlin.math.cos(rad) * dist * rem.toPx() * sp).toFloat()
+                                    translationY = (kotlin.math.sin(rad) * dist * rem.toPx() * sp).toFloat()
+                                    scaleX = sparkScale; scaleY = sparkScale; alpha = sparkAlpha
+                                }
+                        )
+                    }
+                }
+            }
+            val times = floatArrayOf(0f, 0.2f, 0.34f, 0.72f, 1f)
+            val scale = if (reduced) 1f else kf(p, times, floatArrayOf(0f, 1.3f, 1f, 1f, 0.92f))
+            val alpha = if (reduced) kf(p, floatArrayOf(0f, 0.2f, 0.7f, 1f), floatArrayOf(0f, 1f, 1f, 0f)) else kf(p, times, floatArrayOf(0f, 1f, 1f, 1f, 0f))
+            val rot = if (reduced) 0f else kf(p, times, floatArrayOf(-14f, 6f, 0f, 0f, 0f))
+            val rise = if (reduced) 0f else kf(p, times, floatArrayOf(0f, 0f, 0f, -8f, -30f))
+            Icon(
+                Icons.Default.Favorite, null, tint = accent,
+                modifier = Modifier
+                    .size(base * 0.36f)
+                    .graphicsLayer {
+                        this.alpha = alpha
+                        scaleX = scale; scaleY = scale
+                        translationY = rise.dp.toPx()
+                        rotationZ = rot
+                    }
+            )
         }
     }
 }

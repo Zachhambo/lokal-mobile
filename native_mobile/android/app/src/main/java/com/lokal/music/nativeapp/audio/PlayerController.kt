@@ -245,8 +245,9 @@ class PlayerController(
     private var radioSearchJob: Job? = null
     private var radioSearchSeq: Int = 0
     private var radioNowPlayingJob: Job? = null
+    private data class CachedMotionEntry(val result: MotionCoverResult?)
     private var motionCoverJob: Job? = null
-    private val motionCoverMemoryCache = java.util.concurrent.ConcurrentHashMap<String, MotionCoverResult>()
+    private val motionCoverMemoryCache = java.util.concurrent.ConcurrentHashMap<String, CachedMotionEntry>()
     private var prefetchJob: Job? = null
     private val pendingDiscoveryMeta = java.util.concurrent.ConcurrentHashMap<String, DiscoveryTrack>()
     private val resolvedPendingCache = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, Track>>()
@@ -743,7 +744,7 @@ class PlayerController(
             _state.update { it.copy(activeMotionCover = null) }
             startRadioNowPlayingPoller(track)
         } else {
-            val cachedMotion = if (isMotionDisabledFor(track)) null else motionCoverMemoryCache[motionSongKey(track)]
+            val cachedMotion = if (isMotionDisabledFor(track)) null else motionCoverMemoryCache[motionSongKey(track)]?.result
             _state.update { it.copy(activeRadioStationName = null, activeRadioStationIcon = null, activeMotionCover = cachedMotion) }
             resolveMotionCoverForTrack(track)
             scheduleUpcomingPrefetch()
@@ -953,7 +954,7 @@ class PlayerController(
                                     )
                                 }.getOrNull()
                                 if (hit != null) {
-                                    motionCoverMemoryCache[motionSongKey(tr)] = hit
+                                    motionCoverMemoryCache[motionSongKey(tr)] = CachedMotionEntry(hit)
                                     foundCount.incrementAndGet()
                                 }
                                 val d = doneCount.incrementAndGet()
@@ -1086,22 +1087,136 @@ class PlayerController(
     }
 
     fun toggleLike(trackId: String) {
+        val stNow = _state.value
+        val directTrack = stNow.tracks.firstOrNull { it.id == trackId }
+            ?: stNow.queue.firstOrNull { it.id == trackId }
+            ?: stNow.currentTrack?.takeIf { it.id == trackId }
+        val resolvedId = if (stNow.tracks.any { it.id == trackId }) {
+            trackId
+        } else if (directTrack != null) {
+            val wantedTitle = directTrack.title.trim().lowercase()
+            val wantedArtist = directTrack.artist.trim().lowercase()
+            stNow.tracks.firstOrNull { it.uri == directTrack.uri }?.id
+                ?: stNow.tracks.firstOrNull {
+                    it.title.trim().lowercase() == wantedTitle &&
+                        it.artist.trim().lowercase() == wantedArtist
+                }?.id
+                ?: trackId
+        } else {
+            trackId
+        }
+        val prevLiked = stNow.tracks.firstOrNull { it.id == resolvedId }?.liked
+            ?: directTrack?.liked
+            ?: false
+        val optimisticLiked = !prevLiked
+        // Optimistic instant flip so taps NEVER feel dead or dropped
+        _state.update { st ->
+            st.copy(
+                tracks = st.tracks.map { if (it.id == resolvedId || it.id == trackId) it.copy(liked = optimisticLiked) else it },
+                filteredTracks = st.filteredTracks.map { if (it.id == resolvedId || it.id == trackId) it.copy(liked = optimisticLiked) else it },
+                currentTrack = if (st.currentTrack?.id == resolvedId || st.currentTrack?.id == trackId) st.currentTrack.copy(liked = optimisticLiked) else st.currentTrack,
+                queue = st.queue.map { if (it.id == resolvedId || it.id == trackId) it.copy(liked = optimisticLiked) else it }
+            )
+        }
         scope.launch(Dispatchers.IO) {
-            val liked = core.toggleLike(trackId) ?: return@launch
-            val tracks = core.listTracks()
-            val query = _state.value.searchQuery
-            val filtered = if (query.isBlank()) tracks else core.searchTracks(query)
-            val mixes = core.smartMixes()
-            _state.update { st ->
-                st.copy(
-                    tracks = tracks,
-                    filteredTracks = filtered,
-                    smartMixes = mixes,
-                    currentTrack = if (st.currentTrack?.id == trackId) st.currentTrack.copy(liked = liked) else st.currentTrack,
-                    queue = st.queue.map { if (it.id == trackId) it.copy(liked = liked) else it }
-                )
+            val dbLiked = core.toggleLike(resolvedId) ?: run {
+                // Revert if the track doesn't exist in SQLite at all
+                _state.update { st ->
+                    st.copy(
+                        tracks = st.tracks.map { if (it.id == resolvedId || it.id == trackId) it.copy(liked = prevLiked) else it },
+                        filteredTracks = st.filteredTracks.map { if (it.id == resolvedId || it.id == trackId) it.copy(liked = prevLiked) else it },
+                        currentTrack = if (st.currentTrack?.id == resolvedId || st.currentTrack?.id == trackId) st.currentTrack.copy(liked = prevLiked) else st.currentTrack,
+                        queue = st.queue.map { if (it.id == resolvedId || it.id == trackId) it.copy(liked = prevLiked) else it }
+                    )
+                }
+                return@launch
+            }
+            if (dbLiked != optimisticLiked) {
+                _state.update { st ->
+                    st.copy(
+                        tracks = st.tracks.map { if (it.id == resolvedId || it.id == trackId) it.copy(liked = dbLiked) else it },
+                        filteredTracks = st.filteredTracks.map { if (it.id == resolvedId || it.id == trackId) it.copy(liked = dbLiked) else it },
+                        currentTrack = if (st.currentTrack?.id == resolvedId || st.currentTrack?.id == trackId) st.currentTrack.copy(liked = dbLiked) else st.currentTrack,
+                        queue = st.queue.map { if (it.id == resolvedId || it.id == trackId) it.copy(liked = dbLiked) else it }
+                    )
+                }
             }
         }
+    }
+
+    suspend fun importM3uPlaylist(playlistName: String, content: String): Pair<Int, Int> = withContext(Dispatchers.IO) {
+        val cleanName = playlistName.trim().ifBlank { "Imported Playlist" }
+        val rawLines = content.replace("\r\n", "\n").replace("\r", "\n").lines()
+        data class M3uEntry(val path: String, val extInfTitle: String?)
+        val entries = mutableListOf<M3uEntry>()
+        var pendingInf: String? = null
+        for (raw in rawLines) {
+            val line = raw.trim()
+            if (line.isEmpty()) continue
+            if (line.startsWith("#EXTINF:", ignoreCase = true)) {
+                pendingInf = line.substringAfter(',', "").trim().takeIf { it.isNotBlank() }
+            } else if (line.startsWith("#")) {
+                continue
+            } else {
+                entries.add(M3uEntry(path = line, extInfTitle = pendingInf))
+                pendingInf = null
+            }
+        }
+        if (entries.isEmpty()) return@withContext (0 to 0)
+
+        val norm: (String) -> String = { s ->
+            s.lowercase().replace(Regex("[^a-z0-9]+"), " ").trim()
+        }
+        val library = _state.value.tracks
+        val byFileName = HashMap<String, Track>()
+        val byArtistTitle = HashMap<String, Track>()
+        val byTitle = HashMap<String, Track>()
+        for (t in library) {
+            val filePart = t.uri.substringAfterLast('/').substringAfterLast('\\').substringBefore('?').lowercase()
+            if (filePart.isNotBlank()) byFileName.putIfAbsent(filePart, t)
+            byArtistTitle.putIfAbsent("${norm(t.artist)}|${norm(t.title)}", t)
+            byTitle.putIfAbsent(norm(t.title), t)
+        }
+
+        val matchedIds = ArrayList<String>(entries.size)
+        val seenIds = HashSet<String>()
+        for (entry in entries) {
+            val decodedPath = runCatching { Uri.decode(entry.path) }.getOrDefault(entry.path)
+            val fileName = decodedPath.substringAfterLast('/').substringAfterLast('\\').lowercase()
+            val stem = fileName.substringBeforeLast('.', fileName)
+            var hit: Track? = byFileName[fileName]
+            if (hit == null && !entry.extInfTitle.isNullOrBlank()) {
+                val parts = entry.extInfTitle.split(" - ", limit = 2)
+                if (parts.size == 2) {
+                    hit = byArtistTitle["${norm(parts[0])}|${norm(parts[1])}"]
+                        ?: byTitle[norm(parts[1])]
+                } else {
+                    hit = byTitle[norm(entry.extInfTitle)]
+                }
+            }
+            if (hit == null && stem.isNotBlank()) {
+                val parts = stem.split(" - ", limit = 2)
+                hit = if (parts.size == 2) {
+                    byArtistTitle["${norm(parts[0])}|${norm(parts[1])}"] ?: byTitle[norm(parts[1])]
+                } else {
+                    byTitle[norm(stem)]
+                }
+            }
+            if (hit != null && seenIds.add(hit.id)) {
+                matchedIds.add(hit.id)
+            }
+        }
+        if (matchedIds.isNotEmpty()) {
+            val pl = core.createPlaylist(cleanName, "Imported from M3U (${matchedIds.size}/${entries.size})")
+            if (pl != null) {
+                for (tid in matchedIds) {
+                    core.addTrackToPlaylist(pl.id, tid)
+                }
+            }
+            val pls = core.listPlaylists()
+            _state.update { it.copy(playlists = pls) }
+        }
+        matchedIds.size to entries.size
     }
 
     fun createPlaylist(name: String, description: String = "") {
@@ -3754,8 +3869,13 @@ class PlayerController(
         }
         val songKey = motionSongKey(track)
         val prefersSpotify = st.motionSpotifyFirst && st.spotifyConnected && "spotify" in st.motionCoverSources
-        // Instant memory hit (always respects Prioritize Spotify Canvas!)
-        motionCoverMemoryCache[songKey]?.let { hit ->
+        // Instant RAM hit OR persisted miss (0ms on back/forth swipes!)
+        motionCoverMemoryCache[songKey]?.let { entry ->
+            val hit = entry.result
+            if (hit == null) {
+                _state.update { it.copy(activeMotionCover = null) }
+                return
+            }
             val srcEnabled = hit.source.lowercase() in st.motionCoverSources
             val priorityOk = !prefersSpotify || hit.isSpotifyCanvas || hit.source.equals("spotify", ignoreCase = true)
             if (srcEnabled && priorityOk) {
@@ -3765,12 +3885,8 @@ class PlayerController(
         }
         val offlineDir = File(context.filesDir, "motion_art_offline").apply { mkdirs() }.absolutePath
         motionCoverJob = scope.launch(Dispatchers.IO) {
-            val wantsSpotify = st.spotifyConnected && "spotify" in st.motionCoverSources
-            if (wantsSpotify && !hasFreshSpotifyWebTokens()) {
-                val minted = ensureSpotifyWebTokens(forceRefresh = false)
-                if (minted) motionCoverMemoryCache.clear()
-            }
-            val res = runCatching {
+            // Always check SQLite persistent cache & local clips FIRST (<1ms) — NEVER block on Spotify WebView minting!
+            var res = runCatching {
                 core.motionCoverResolve(
                     title = track.title,
                     artist = track.artist,
@@ -3778,8 +3894,25 @@ class PlayerController(
                     offlineDir = offlineDir
                 )
             }.getOrNull()
-            if (res != null && (!prefersSpotify || res.isSpotifyCanvas || hasFreshSpotifyWebTokens())) {
-                motionCoverMemoryCache[songKey] = res
+            val wantsSpotify = st.spotifyConnected && "spotify" in st.motionCoverSources
+            val needsSpotifyUpgrade = res == null || (prefersSpotify && !res.isSpotifyCanvas)
+            if (needsSpotifyUpgrade && wantsSpotify && !hasFreshSpotifyWebTokens()) {
+                val minted = ensureSpotifyWebTokens(forceRefresh = false)
+                if (minted) {
+                    motionCoverMemoryCache.clear()
+                    res = runCatching {
+                        core.motionCoverResolve(
+                            title = track.title,
+                            artist = track.artist,
+                            album = track.album,
+                            offlineDir = offlineDir
+                        )
+                    }.getOrNull() ?: res
+                }
+            }
+            val shouldCacheInRam = res != null || !wantsSpotify || hasFreshSpotifyWebTokens()
+            if (shouldCacheInRam) {
+                motionCoverMemoryCache[songKey] = CachedMotionEntry(res)
             }
             withContext(Dispatchers.Main) {
                 if (_state.value.currentTrack?.id == track.id && !isMotionDisabledFor(track)) {

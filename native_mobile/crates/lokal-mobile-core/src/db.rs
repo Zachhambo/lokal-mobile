@@ -1234,6 +1234,14 @@ impl LibraryDb {
             .map_err(|e| format!("get_music_video_match: {e}"))
     }
 
+    /// Drops every remembered music-video match (used when matching rules change so wrong old clips are re-searched).
+    pub fn clear_music_video_matches(&self) -> Result<(), String> {
+        self.conn
+            .execute("DELETE FROM music_video_matches", [])
+            .map_err(|e| format!("clear_music_video_matches: {e}"))?;
+        Ok(())
+    }
+
     pub fn put_music_video_match(&self, track_id: &str, video_id: &str) -> Result<(), String> {
         let now = Utc::now().timestamp_millis();
         self.conn

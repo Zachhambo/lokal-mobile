@@ -518,7 +518,7 @@ final class AppState: ObservableObject {
                     if let hit {
                         found += 1
                         let k = "\(tr.artist.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())::\(tr.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())::\(tr.album.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())"
-                        DispatchQueue.main.async { self.motionCoverMemoryCache[k] = hit }
+                        DispatchQueue.main.async { self.motionCoverMemoryCache[k] = CachedMotionEntry(result: hit) }
                     }
                     let done = idx + 1
                     if done == list.count || done % 2 == 0 {
@@ -649,25 +649,132 @@ final class AppState: ObservableObject {
     }
 
     func toggleLike(_ trackId: String) {
+        let directTrack = tracks.first(where: { $0.id == trackId })
+            ?? queue.first(where: { $0.id == trackId })
+            ?? (currentTrack?.id == trackId ? currentTrack : nil)
+        let resolvedId: String = {
+            if tracks.contains(where: { $0.id == trackId }) { return trackId }
+            if let dt = directTrack {
+                let wt = dt.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                let wa = dt.artist.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                if let byUri = tracks.first(where: { $0.uri == dt.uri }) { return byUri.id }
+                if let byMeta = tracks.first(where: {
+                    $0.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == wt &&
+                        $0.artist.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == wa
+                }) { return byMeta.id }
+            }
+            return trackId
+        }()
+        let prevLiked = tracks.first(where: { $0.id == resolvedId })?.liked ?? directTrack?.liked ?? false
+        let optimistic = !prevLiked
+        let applyLiked: (Bool) -> Void = { [weak self] val in
+            guard let self else { return }
+            self.tracks = self.tracks.map { var m = $0; if m.id == resolvedId || m.id == trackId { m.liked = val }; return m }
+            self.filteredTracks = self.filteredTracks.map { var m = $0; if m.id == resolvedId || m.id == trackId { m.liked = val }; return m }
+            if var cur = self.currentTrack, (cur.id == resolvedId || cur.id == trackId) {
+                cur.liked = val
+                self.currentTrack = cur
+            }
+            self.queue = self.queue.map { var m = $0; if m.id == resolvedId || m.id == trackId { m.liked = val }; return m }
+        }
+        applyLiked(optimistic)
+
         bgQueue.async { [weak self] in
             guard let self else { return }
-            let res = self.core.dispatchRaw(op: "toggle_like", payload: ["track_id": trackId])
-            guard let dict = res.data as? [String: Any], let liked = dict["liked"] as? Bool else { return }
-            let allTracks = self.core.dispatchDecode(op: "list_tracks", payload: ["limit": 500, "offset": 0], as: [Track].self) ?? []
-            let mixes = self.core.dispatchDecode(op: "smart_mixes", as: [SmartMix].self) ?? []
-            DispatchQueue.main.async {
-                self.tracks = allTracks
-                self.filteredTracks = self.searchQuery.isEmpty ? allTracks : self.filteredTracks.map { t in
-                    var m = t; if m.id == trackId { m.liked = liked }; return m
+            let res = self.core.dispatchRaw(op: "toggle_like", payload: ["track_id": resolvedId])
+            guard let dict = res.data as? [String: Any], let dbLiked = dict["liked"] as? Bool else {
+                DispatchQueue.main.async { applyLiked(prevLiked) }
+                return
+            }
+            if dbLiked != optimistic {
+                DispatchQueue.main.async { applyLiked(dbLiked) }
+            }
+        }
+    }
+
+    func importM3uPlaylist(name: String, content: String, completion: @escaping (Int, Int) -> Void) {
+        let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Imported Playlist" : name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let library = tracks
+        bgQueue.async { [weak self] in
+            guard let self else {
+                DispatchQueue.main.async { completion(0, 0) }
+                return
+            }
+            let normalized = content.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+            var entries: [(path: String, inf: String?)] = []
+            var pendingInf: String? = nil
+            for raw in normalized.components(separatedBy: "\n") {
+                let line = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                if line.isEmpty { continue }
+                if line.uppercased().hasPrefix("#EXTINF:") {
+                    let afterComma = line.split(separator: ",", maxSplits: 1).dropFirst().first.map(String.init)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                    pendingInf = (afterComma?.isEmpty == false) ? afterComma : nil
+                } else if line.hasPrefix("#") {
+                    continue
+                } else {
+                    entries.append((path: line, inf: pendingInf))
+                    pendingInf = nil
                 }
-                self.smartMixes = mixes
-                if var cur = self.currentTrack, cur.id == trackId {
-                    cur.liked = liked
-                    self.currentTrack = cur
+            }
+            guard !entries.isEmpty else {
+                DispatchQueue.main.async { completion(0, 0) }
+                return
+            }
+            let norm: (String) -> String = { s in
+                s.lowercased().components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty }.joined(separator: " ")
+            }
+            var byFile: [String: Track] = [:]
+            var byArtTitle: [String: Track] = [:]
+            var byTitle: [String: Track] = [:]
+            for t in library {
+                let fname = URL(string: t.uri)?.lastPathComponent.lowercased() ?? t.uri.components(separatedBy: "/").last?.lowercased() ?? ""
+                if !fname.isEmpty && byFile[fname] == nil { byFile[fname] = t }
+                let ak = "\(norm(t.artist))|\(norm(t.title))"
+                if byArtTitle[ak] == nil { byArtTitle[ak] = t }
+                let tk = norm(t.title)
+                if byTitle[tk] == nil { byTitle[tk] = t }
+            }
+            var matched: [String] = []
+            var seen = Set<String>()
+            for entry in entries {
+                let decoded = entry.path.removingPercentEncoding ?? entry.path
+                let fname = decoded.replacingOccurrences(of: "\\", with: "/").components(separatedBy: "/").last?.lowercased() ?? ""
+                let stem = fname.components(separatedBy: ".").dropLast().joined(separator: ".")
+                var hit = byFile[fname]
+                if hit == nil, let inf = entry.inf {
+                    let parts = inf.components(separatedBy: " - ")
+                    if parts.count >= 2 {
+                        hit = byArtTitle["\(norm(parts[0]))|\(norm(parts[1]))"] ?? byTitle[norm(parts[1])]
+                    } else {
+                        hit = byTitle[norm(inf)]
+                    }
                 }
-                self.queue = self.queue.map { t in
-                    var m = t; if m.id == trackId { m.liked = liked }; return m
+                if hit == nil && !stem.isEmpty {
+                    let parts = stem.components(separatedBy: " - ")
+                    if parts.count >= 2 {
+                        hit = byArtTitle["\(norm(parts[0]))|\(norm(parts[1]))"] ?? byTitle[norm(parts[1])]
+                    } else {
+                        hit = byTitle[norm(stem)]
+                    }
                 }
+                if let h = hit, seen.insert(h.id).inserted {
+                    matched.append(h.id)
+                }
+            }
+            if !matched.isEmpty {
+                let created = self.core.dispatchRaw(op: "create_playlist", payload: ["name": cleanName, "description": "Imported from M3U (\(matched.count)/\(entries.count))"])
+                if let dict = created.data as? [String: Any], let pid = dict["id"] as? String {
+                    for tid in matched {
+                        _ = self.core.dispatchRaw(op: "add_track_to_playlist", payload: ["playlist_id": pid, "track_id": tid])
+                    }
+                }
+                let updatedPlaylists = self.core.dispatchDecode(op: "list_playlists", as: [Playlist].self) ?? self.playlists
+                DispatchQueue.main.async {
+                    self.playlists = updatedPlaylists
+                    completion(matched.count, entries.count)
+                }
+            } else {
+                DispatchQueue.main.async { completion(0, entries.count) }
             }
         }
     }
@@ -925,7 +1032,10 @@ final class AppState: ObservableObject {
     private var lastSpotifyMintFail: Date? = nil
     private var pendingRadioRows: Set<String> = []
     private let radioRowQueue = DispatchQueue(label: "app.lokal.radioRowMeta", qos: .utility)
-    private var motionCoverMemoryCache: [String: MotionCoverResult] = [:]
+    private struct CachedMotionEntry {
+        let result: MotionCoverResult?
+    }
+    private var motionCoverMemoryCache: [String: CachedMotionEntry] = [:]
     private var pendingDiscoveryTracks: [String: DiscoveryTrack] = [:]
     private var prefetchGeneration: Int = 0
     private var resolvingQueueIds: Set<String> = []
@@ -1047,7 +1157,12 @@ final class AppState: ObservableObject {
         let expectedId = track.id
         let cacheKey = "\(motionSongKey(for: track))::\(track.album.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())"
         let prefersSpotify = motionSpotifyFirst && accountsStatus.spotifyConnected && motionCoverSources.contains("spotify")
-        if let cached = motionCoverMemoryCache[cacheKey] {
+        // Instant RAM hit OR persisted miss (0ms on back/forth swipes!)
+        if let entry = motionCoverMemoryCache[cacheKey] {
+            guard let cached = entry.result else {
+                activeMotionCover = nil
+                return
+            }
             let srcOk = motionCoverSources.contains(cached.source.lowercased())
             let priorityOk = !prefersSpotify || cached.isSpotifyCanvas || cached.source.lowercased() == "spotify"
             if srcOk && priorityOk {
@@ -1057,46 +1172,61 @@ final class AppState: ObservableObject {
         }
         let offlineDir = Self.motionOfflineDirPath()
         let wantsSpotify = accountsStatus.spotifyConnected && motionCoverSources.contains("spotify")
-        let runResolve = { [weak self] in
+        // Always check SQLite persistent cache & local clips FIRST (<1ms) — never block on Spotify WebView minting!
+        bgQueue.async { [weak self] in
             guard let self else { return }
-            self.bgQueue.async {
-                let hasFreshSp = self.hasFreshSpotifyWebTokens()
-                let res = self.core.dispatchDecode(
-                    op: "motion_cover_resolve",
-                    payload: [
-                        "title": track.title,
-                        "artist": track.artist,
-                        "album": track.album,
-                        "offline_dir": offlineDir
-                    ],
-                    as: MotionCoverResult.self
-                )
-                DispatchQueue.main.async {
-                    if let res, (!prefersSpotify || res.isSpotifyCanvas || hasFreshSp) {
-                        self.motionCoverMemoryCache[cacheKey] = res
-                    }
-                    if self.currentTrack?.id == expectedId && !self.isMotionDisabled(for: track) {
-                        self.activeMotionCover = res
-                    }
-                }
-            }
-        }
-        if wantsSpotify {
-            bgQueue.async { [weak self] in
-                guard let self else { return }
-                if !self.hasFreshSpotifyWebTokens() {
-                    self.ensureSpotifyWebTokens(forceRefresh: false) { ok in
-                        if ok {
-                            DispatchQueue.main.async { self.motionCoverMemoryCache.removeAll() }
+            var res = self.core.dispatchDecode(
+                op: "motion_cover_resolve",
+                payload: [
+                    "title": track.title,
+                    "artist": track.artist,
+                    "album": track.album,
+                    "offline_dir": offlineDir
+                ],
+                as: MotionCoverResult.self
+            )
+            let needsSpotifyUpgrade = res == nil || (prefersSpotify && !(res?.isSpotifyCanvas ?? false))
+            if needsSpotifyUpgrade && wantsSpotify && !self.hasFreshSpotifyWebTokens() {
+                self.ensureSpotifyWebTokens(forceRefresh: false) { ok in
+                    if ok {
+                        self.bgQueue.async {
+                            let upgraded = self.core.dispatchDecode(
+                                op: "motion_cover_resolve",
+                                payload: [
+                                    "title": track.title,
+                                    "artist": track.artist,
+                                    "album": track.album,
+                                    "offline_dir": offlineDir
+                                ],
+                                as: MotionCoverResult.self
+                            ) ?? res
+                            DispatchQueue.main.async {
+                                self.motionCoverMemoryCache.removeAll()
+                                self.motionCoverMemoryCache[cacheKey] = CachedMotionEntry(result: upgraded)
+                                if self.currentTrack?.id == expectedId && !self.isMotionDisabled(for: track) {
+                                    self.activeMotionCover = upgraded
+                                }
+                            }
                         }
-                        runResolve()
+                    } else {
+                        DispatchQueue.main.async {
+                            if self.currentTrack?.id == expectedId && !self.isMotionDisabled(for: track) {
+                                self.activeMotionCover = res
+                            }
+                        }
                     }
-                } else {
-                    runResolve()
+                }
+                return
+            }
+            let hasFreshSp = self.hasFreshSpotifyWebTokens()
+            DispatchQueue.main.async {
+                if res != nil || !wantsSpotify || hasFreshSp {
+                    self.motionCoverMemoryCache[cacheKey] = CachedMotionEntry(result: res)
+                }
+                if self.currentTrack?.id == expectedId && !self.isMotionDisabled(for: track) {
+                    self.activeMotionCover = res
                 }
             }
-        } else {
-            runResolve()
         }
     }
 

@@ -198,8 +198,13 @@ fun Modifier.swipeToSkipInPlace(
     onNext: () -> Unit,
     onPrevious: () -> Unit,
     onCommitted: () -> Unit = {},
+    canNext: Boolean = true,
+    canPrevious: Boolean = true,
     flingThresholdDpPerSec: Float = 550f
 ): Modifier = composed {
+    val latestCanNextIp by rememberUpdatedState(canNext)
+    val latestCanPrevIp by rememberUpdatedState(canPrevious)
+    var lastCommitUptime by remember { mutableStateOf(0L) }
     val latestNext by rememberUpdatedState(onNext)
     val latestPrev by rememberUpdatedState(onPrevious)
     val latestCommitted by rememberUpdatedState(onCommitted)
@@ -226,7 +231,11 @@ fun Modifier.swipeToSkipInPlace(
                     val vx = if (completed) tracker.calculateVelocity().x else 0f
                     val commit = abs(raw) > widthPx * 0.18f || abs(vx) > flingThresholdPx
                     val dir = if (abs(vx) > flingThresholdPx) sign(vx) else sign(raw)
-                    if (commit && dir != 0f) {
+                    val allowed = (dir < 0f && latestCanNextIp) || (dir > 0f && latestCanPrevIp)
+                    val now = android.os.SystemClock.uptimeMillis()
+                    // Throttle: rapid-fire swipes would spawn a decoder + image pipeline per track and crash the app.
+                    if (commit && dir != 0f && allowed && now - lastCommitUptime >= 320L) {
+                        lastCommitUptime = now
                         latestCommitted()
                         if (dir < 0f) latestNext() else latestPrev()
                     }

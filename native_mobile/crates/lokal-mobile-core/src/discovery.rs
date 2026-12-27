@@ -16,7 +16,8 @@ const SPOTIFY_HOME_HASH: &str = "5fb7da7a03ee2776c0670856609cb85a189a3cecc36cc16
 const SPOTIFY_PLAYLIST_HASH: &str = "21ea11a6ac75a5f3e01fd365d29c18e0a4a8b7dc09f89bbb5d73910190c6acaf";
 const SPOTIFY_LIBRARY_HASH: &str = "087278b20b743578a6262c2b0b4bcd20d879c503cc359a2285baf083ef944240";
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct DiscoveryTrack {
     pub id: String,
     pub title: String,
@@ -28,7 +29,8 @@ pub struct DiscoveryTrack {
     pub source_provider: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct DiscoveryShelf {
     pub id: String,
     pub title: String,
@@ -37,14 +39,16 @@ pub struct DiscoveryShelf {
     pub tracks: Vec<DiscoveryTrack>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct DiscoveryArtist {
     pub name: String,
     pub subtitle: String,
     pub artwork_url: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct DiscoveryAlbum {
     pub title: String,
     pub artist: String,
@@ -52,7 +56,8 @@ pub struct DiscoveryAlbum {
     pub year: Option<i32>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct DiscoveryFeed {
     pub provider: String,
     pub username: String,
@@ -175,6 +180,7 @@ pub fn fetch_discovery_feed(
         }
     }
 
+    let stale: Option<DiscoveryFeed> = db.get_setting(&db_cache_key).ok().flatten().and_then(|raw| serde_json::from_str::<DiscoveryFeed>(&raw).ok()).filter(|f| has_feed_content(f));
     let feed = match prov.as_str() {
         "listenbrainz" => fetch_listenbrainz(db),
         "lastfm" => fetch_lastfm(db),
@@ -187,6 +193,12 @@ pub fn fetch_discovery_feed(
         cache().lock().insert(cache_key, (Instant::now(), feed.clone()));
         if let Ok(serialized) = serde_json::to_string(&feed) {
             let _ = db.set_setting(&db_cache_key, &serialized);
+        }
+    }
+    // Network failed or came back empty: keep showing the last good persisted feed instead of an empty/error state.
+    if (feed.error.is_some() || !has_feed_content(&feed)) && !force_refresh {
+        if let Some(prev) = stale {
+            return prev;
         }
     }
     feed

@@ -57,6 +57,8 @@ struct LibraryView: View {
     @State private var showRenameAlert = false
     @State private var renameText = ""
     @State private var showDeleteConfirm = false
+    @State private var showM3uImporter = false
+    @State private var m3uStatusMessage: String? = nil
 
     private let tabs = ["Songs", "Albums", "Artists", "Genres", "Playlists", "Folders"]
     private let albumGridColumns = [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)]
@@ -87,12 +89,26 @@ struct LibraryView: View {
 
     private var mergedAlbums: [LibraryAlbumItem] {
         var map: [String: LibraryAlbumItem] = [:]
-        let grouped = Dictionary(grouping: app.filteredTracks) {
-            "\(norm($0.artist))|\(norm($0.album.isEmpty ? "Unknown Album" : $0.album))"
+        var buckets: [String: [Track]] = [:]
+        var folderToKey: [String: String] = [:]
+        for t in app.filteredTracks {
+            let albTitle = t.album.isEmpty ? "Unknown Album" : t.album
+            let normAlb = norm(albTitle)
+            let primaryArtist = splitArtistCredits(t.artist).first.map(norm) ?? norm(t.artist.isEmpty ? "Unknown Artist" : t.artist)
+            let normFolder = normalizeFolder(t.folderPath).lowercased()
+            let folderKey: String? = (!normFolder.isEmpty && normFolder != "music") ? "\(normAlb)||\(normFolder)" : nil
+            let key = folderKey.flatMap { folderToKey[$0] } ?? "\(normAlb)||\(primaryArtist)"
+            if let fk = folderKey, folderToKey[fk] == nil { folderToKey[fk] = key }
+            buckets[key, default: []].append(t)
         }
-        for (key, tracks) in grouped {
+        for (key, tracks) in buckets {
             let title = tracks.first?.album.isEmpty == false ? tracks[0].album : "Unknown Album"
-            let artist = tracks.first?.artist.isEmpty == false ? tracks[0].artist : "Unknown Artist"
+            var counts: [String: Int] = [:]
+            for tr in tracks {
+                let p = splitArtistCredits(tr.artist).first ?? tr.artist
+                if !p.isEmpty { counts[p, default: 0] += 1 }
+            }
+            let artist = counts.max(by: { $0.value < $1.value })?.key ?? (tracks.first?.artist.isEmpty == false ? tracks[0].artist : "Unknown Artist")
             let year = tracks.map(\.year).filter { $0 > 0 }.max() ?? 0
             let art = tracks.first(where: { $0.artworkUri != nil })?.artworkUri
             map[key] = LibraryAlbumItem(
@@ -832,18 +848,59 @@ struct LibraryView: View {
     @ViewBuilder
     private func playlistsTab(accent: Color, cardFill: Color) -> some View {
         LazyVStack(spacing: 10) {
-            Button {
-                showNewPlaylist = true
-            } label: {
-                Label("New Playlist", systemImage: "plus.circle.fill")
-                    .font(.system(size: 14, weight: .bold))
-                    .foregroundColor(Color(red: 0.04, green: 0.04, blue: 0.06))
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 12)
-                    .background(accent)
-                    .clipShape(Capsule())
+            HStack(spacing: 10) {
+                Button {
+                    showNewPlaylist = true
+                } label: {
+                    Label("New Playlist", systemImage: "plus.circle.fill")
+                        .font(.system(size: 14, weight: .bold))
+                        .foregroundColor(Color(red: 0.04, green: 0.04, blue: 0.06))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 12)
+                        .background(accent)
+                        .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    showM3uImporter = true
+                } label: {
+                    Label("Import .m3u", systemImage: "square.and.arrow.down")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundColor(.white)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 12)
+                        .background(cardFill)
+                        .overlay(Capsule().stroke(Color.white.opacity(0.16), lineWidth: 1))
+                        .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
             }
-            .buttonStyle(.plain)
+            .fileImporter(
+                isPresented: $showM3uImporter,
+                allowedContentTypes: [.m3uPlaylist, .plainText, .data],
+                allowsMultipleSelection: false
+            ) { result in
+                if case .success(let urls) = result, let url = urls.first {
+                    let accessed = url.startAccessingSecurityScopedResource()
+                    defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+                    let name = url.deletingPathExtension().lastPathComponent
+                    if let content = try? String(contentsOf: url, encoding: .utf8), !content.isEmpty {
+                        app.importM3uPlaylist(name: name, content: content) { matched, total in
+                            m3uStatusMessage = matched > 0
+                                ? "Imported \"\(name)\" (\(matched)/\(total) songs matched)"
+                                : "No matching local songs found in \(total) entries."
+                        }
+                    } else {
+                        m3uStatusMessage = "Could not read selected playlist file."
+                    }
+                }
+            }
+            .alert("Playlist Import", isPresented: Binding(get: { m3uStatusMessage != nil }, set: { if !$0 { m3uStatusMessage = nil } })) {
+                Button("OK", role: .cancel) { m3uStatusMessage = nil }
+            } message: {
+                Text(m3uStatusMessage ?? "")
+            }
 
             // Pinned Liked Songs playlist
             HStack(spacing: 12) {

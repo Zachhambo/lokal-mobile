@@ -665,8 +665,16 @@ struct NowPlayingSheet: View {
                         withAnimation(.easeInOut(duration: 0.25)) { clearViewHidden.toggle() }
                     }
                     .onTapGesture(count: 2) {
-                        app.setArtworkStyle(.cover)
-                        clearViewHidden = false
+                        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                        if !track.liked {
+                            withAnimation(.spring(response: 0.25, dampingFraction: 0.6)) {
+                                showLikeBurst = true
+                            }
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.65) {
+                                withAnimation(.easeOut(duration: 0.22)) { showLikeBurst = false }
+                            }
+                        }
+                        app.toggleLike(track.id)
                     }
                 }
                 .ignoresSafeArea()
