@@ -67,13 +67,16 @@ fun TrackArtwork(
     val px = remember(size, density) { with(density) { size.roundToPx().coerceIn(96, 1024) } }
     val request = remember(artworkUri, px, context) {
         if (artworkUri.isNullOrBlank()) null
-        else ImageRequest.Builder(context)
-            .data(artworkUri)
-            .size(Size(px, px))
-            .memoryCacheKey("$artworkUri@$px")
-            .diskCacheKey("$artworkUri@$px")
-            .crossfade(false)
-            .build()
+        else {
+            val data: Any = if (artworkUri.startsWith("/")) java.io.File(artworkUri) else artworkUri
+            ImageRequest.Builder(context)
+                .data(data)
+                .size(Size(px, px))
+                .memoryCacheKey("$artworkUri@$px")
+                .diskCacheKey("$artworkUri@$px")
+                .crossfade(false)
+                .build()
+        }
     }
     Box(
         modifier = modifier
@@ -125,13 +128,16 @@ fun ResponsiveTrackArtwork(
     val shape = RoundedCornerShape(cornerRadius)
     val request = remember(artworkUri, context) {
         if (artworkUri.isNullOrBlank()) null
-        else ImageRequest.Builder(context)
-            .data(artworkUri)
-            .size(Size(1024, 1024))
-            .memoryCacheKey("$artworkUri@full")
-            .diskCacheKey("$artworkUri@full")
-            .crossfade(false)
-            .build()
+        else {
+            val data: Any = if (artworkUri.startsWith("/")) java.io.File(artworkUri) else artworkUri
+            ImageRequest.Builder(context)
+                .data(data)
+                .size(Size(1024, 1024))
+                .memoryCacheKey("$artworkUri@full")
+                .diskCacheKey("$artworkUri@full")
+                .crossfade(false)
+                .build()
+        }
     }
 
     Box(
@@ -254,7 +260,13 @@ fun TrackRow(
     onPlayNext: () -> Unit,
     onAddToQueue: () -> Unit,
     onAddToPlaylist: (() -> Unit)? = null,
-    onViewAlbum: ((String) -> Unit)? = null
+    onRemoveFromPlaylist: (() -> Unit)? = null,
+    onStartRadio: (() -> Unit)? = null,
+    onViewAlbum: ((String) -> Unit)? = null,
+    onViewArtist: ((String) -> Unit)? = null,
+    onSendToDesktop: (() -> Unit)? = null,
+    onShareAsCard: (() -> Unit)? = null,
+    onDeleteTrack: (() -> Unit)? = null
 ) {
     val palette = LocalLokalPalette.current
     var menuExpanded by remember { mutableStateOf(false) }
@@ -381,47 +393,22 @@ fun TrackRow(
                     modifier = Modifier.size(20.dp)
                 )
             }
-            DropdownMenu(
-                expanded = menuExpanded,
-                onDismissRequest = { menuExpanded = false },
-                containerColor = palette.surfaceElevated
-            ) {
-                DropdownMenuItem(
-                    leadingIcon = { Icon(Icons.Default.QueuePlayNext, null, tint = palette.accent, modifier = Modifier.size(18.dp)) },
-                    text = { Text("Play Next", color = palette.textPrimary) },
-                    onClick = {
-                        menuExpanded = false
-                        onPlayNext()
-                    }
+            if (menuExpanded) {
+                TrackActionsBottomSheet(
+                    track = track,
+                    onDismiss = { menuExpanded = false },
+                    onPlayNext = onPlayNext,
+                    onAddToQueue = onAddToQueue,
+                    onToggleLike = onToggleLike,
+                    onAddToPlaylist = onAddToPlaylist,
+                    onRemoveFromPlaylist = onRemoveFromPlaylist,
+                    onStartRadio = onStartRadio,
+                    onViewAlbum = onViewAlbum,
+                    onViewArtist = onViewArtist,
+                    onSendToDesktop = onSendToDesktop,
+                    onShareAsCard = onShareAsCard,
+                    onDeleteTrack = onDeleteTrack
                 )
-                DropdownMenuItem(
-                    leadingIcon = { Icon(Icons.AutoMirrored.Filled.PlaylistAdd, null, tint = palette.textSecondary, modifier = Modifier.size(18.dp)) },
-                    text = { Text("Add to Queue", color = palette.textPrimary) },
-                    onClick = {
-                        menuExpanded = false
-                        onAddToQueue()
-                    }
-                )
-                if (onAddToPlaylist != null) {
-                    DropdownMenuItem(
-                        leadingIcon = { Icon(Icons.Default.PlaylistAdd, null, tint = palette.textSecondary, modifier = Modifier.size(18.dp)) },
-                        text = { Text("Add to Playlist", color = palette.textPrimary) },
-                        onClick = {
-                            menuExpanded = false
-                            onAddToPlaylist()
-                        }
-                    )
-                }
-                if (onViewAlbum != null && track.album.isNotBlank()) {
-                    DropdownMenuItem(
-                        leadingIcon = { Icon(Icons.Default.Album, null, tint = palette.secondaryAccent, modifier = Modifier.size(18.dp)) },
-                        text = { Text("View Album", color = palette.textPrimary) },
-                        onClick = {
-                            menuExpanded = false
-                            onViewAlbum(track.album)
-                        }
-                    )
-                }
             }
         }
     }

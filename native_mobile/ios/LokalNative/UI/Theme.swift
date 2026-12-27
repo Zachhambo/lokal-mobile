@@ -235,32 +235,40 @@ struct ObsidianCardModifier: ViewModifier {
     }
 }
 
-/// Translucent Frosted Liquid Glass surface — strictly reserved for floating chrome:
-/// floating pill navigation dock, floating mini-player capsule, and floating action pills.
+/// Optical Clear Liquid Glass surface (iOS 26/27 Liquid Glass — NO heavy frost):
+/// Transparent specular refractive container with crisp rim highlight and subtle sheen.
 struct LiquidGlassModifier: ViewModifier {
     var cornerRadius: CGFloat = 28
     var highlightColor: Color? = nil
 
     func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         content
             .background(
-                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .fill(.ultraThinMaterial)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                            .fill(Color(red: 0.07, green: 0.07, blue: 0.11).opacity(0.76))
+                shape
+                    .fill(
+                        LinearGradient(
+                            colors: [
+                                Color.white.opacity(0.16),
+                                Color(red: 0.06, green: 0.06, blue: 0.08).opacity(0.32),
+                                Color.white.opacity(0.05)
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
                     )
             )
             .overlay(
-                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                shape
                     .stroke(
                         LinearGradient(
                             colors: [
-                                (highlightColor ?? .white).opacity(highlightColor == nil ? 0.22 : 0.58),
-                                Color.white.opacity(0.05)
+                                (highlightColor ?? .white).opacity(highlightColor == nil ? 0.38 : 0.68),
+                                Color.white.opacity(0.10),
+                                (highlightColor ?? .white).opacity(highlightColor == nil ? 0.20 : 0.26)
                             ],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
+                            startPoint: .top,
+                            endPoint: .bottom
                         ),
                         lineWidth: 1
                     )

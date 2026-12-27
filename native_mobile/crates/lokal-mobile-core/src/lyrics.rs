@@ -104,6 +104,144 @@ pub fn parse_timestamp_ms(raw: &str) -> Option<i64> {
     }
 }
 
+/// Strips leading voice/agent markers such as `v1:`, `v3:`, `v1000:`, `bg:`, `[v1:]`,
+/// and fullwidth colon variants (`v1：`), repeatedly, without touching normal lyric text.
+fn strip_voice_prefix(text: &str) -> &str {
+    let mut s = text.trim_start();
+    loop {
+        let mut matched_len = 0usize;
+        let bytes = s.as_bytes();
+        // Optional opening '['
+        let (has_bracket, start) = if bytes.first() == Some(&b'[') {
+            (true, 1)
+        } else {
+            (false, 0)
+        };
+        let rest = &s[start..];
+        let lower_prefix: Vec<u8> = rest.bytes().take(6).map(|b| b.to_ascii_lowercase()).collect();
+        let after_token = if lower_prefix.first() == Some(&b'v') {
+            let digits = rest[1..]
+                .bytes()
+                .take_while(|b| b.is_ascii_digit())
+                .count();
+            if (1..=4).contains(&digits) {
+                Some(&rest[1 + digits..])
+            } else {
+                None
+            }
+        } else if lower_prefix.len() >= 2 && lower_prefix[0] == b'b' && lower_prefix[1] == b'g' {
+            Some(&rest[2..])
+        } else {
+            None
+        };
+        if let Some(after_tok) = after_token {
+            let mut cursor = after_tok.trim_start();
+            if has_bracket {
+                if let Some(after_colon) = cursor
+                    .strip_prefix(':')
+                    .or_else(|| cursor.strip_prefix('：'))
+                {
+                    let after_ws = after_colon.trim_start();
+                    if let Some(after_close) = after_ws.strip_prefix(']') {
+                        cursor = after_close.trim_start();
+                        matched_len = s.len() - cursor.len();
+                    }
+                }
+            } else if let Some(after_colon) = cursor
+                .strip_prefix(':')
+                .or_else(|| cursor.strip_prefix('：'))
+            {
+                cursor = after_colon.trim_start();
+                matched_len = s.len() - cursor.len();
+            }
+        }
+        if matched_len == 0 {
+            break;
+        }
+        s = &s[matched_len..];
+    }
+    s
+}
+
+fn is_voice_bracket_tag(tag: &str) -> bool {
+    let t = tag.trim();
+    if let Some(inner) = t.strip_suffix(':').or_else(|| t.strip_suffix('：')) {
+        let lower = inner.trim().to_ascii_lowercase();
+        if lower == "bg" {
+            return true;
+        }
+        if let Some(digits) = lower.strip_prefix('v') {
+            return (1..=4).contains(&digits.len()) && digits.bytes().all(|b| b.is_ascii_digit());
+        }
+    }
+    false
+}
+
+fn strip_voice_prefix_from_words(words: &mut Vec<LyricsWord>) {
+    while let Some(first) = words.first_mut() {
+        let stripped = strip_voice_prefix(&first.text);
+        if stripped.len() == first.text.len() {
+            break;
+        }
+        let cleaned = stripped.to_string();
+        if cleaned.trim().is_empty() {
+            words.remove(0);
+        } else {
+            first.text = cleaned;
+            break;
+        }
+    }
+    // Also handle split tokens like ["v1", ":", "Hello"] or ["v1:", "Hello"]
+    if words.len() >= 2 {
+        let w0 = words[0].text.trim().to_ascii_lowercase();
+        let w1 = words[1].text.trim();
+        let is_v_tok = w0 == "bg"
+            || (w0.starts_with('v')
+                && (2..=5).contains(&w0.len())
+                && w0[1..].bytes().all(|b| b.is_ascii_digit()));
+        if is_v_tok && (w1 == ":" || w1 == "：") {
+            words.drain(0..2);
+        }
+    }
+}
+
+fn sanitize_document(mut doc: LyricsDocument) -> LyricsDocument {
+    for line in &mut doc.lines {
+        if line.is_gap {
+            continue;
+        }
+        let clean_text = strip_voice_prefix(&line.text).trim().to_string();
+        line.text = clean_text;
+        strip_voice_prefix_from_words(&mut line.words);
+        if let Some(bg) = line.background_text.take() {
+            let clean_bg = strip_voice_prefix(&bg).trim().to_string();
+            if !clean_bg.is_empty() {
+                line.background_text = Some(clean_bg);
+            }
+        }
+        strip_voice_prefix_from_words(&mut line.background_words);
+    }
+    if !doc.lines.is_empty() {
+        doc.plain_text = doc
+            .lines
+            .iter()
+            .filter(|l| !l.is_gap && !l.text.is_empty())
+            .map(|l| l.text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+    } else if !doc.plain_text.is_empty() {
+        doc.plain_text = doc
+            .plain_text
+            .lines()
+            .map(|l| strip_voice_prefix(l).trim_end())
+            .collect::<Vec<_>>()
+            .join("\n")
+            .trim()
+            .to_string();
+    }
+    doc
+}
+
 /// Parse standard LRC and Enhanced Word-Synced LRC (`<mm:ss.xx>word`).
 pub fn parse_lrc(raw: &str, provider: &str) -> LyricsDocument {
     let mut lines: Vec<LyricsLine> = Vec::new();
@@ -128,6 +266,9 @@ pub fn parse_lrc(raw: &str, provider: &str) -> LyricsDocument {
                 {
                     // Trailing backing-vocal marker after timestamp(s) — keep timestamps and parse body below.
                     break;
+                } else if !timestamps.is_empty() && is_voice_bracket_tag(tag) {
+                    // Trailing voice/agent marker like [v1:] — skip tag and keep parsing line.
+                    cursor = &cursor[close_idx + 1..];
                 } else {
                     // Metadata tag like [ar:...], skip line
                     timestamps.clear();
@@ -161,7 +302,7 @@ pub fn parse_lrc(raw: &str, provider: &str) -> LyricsDocument {
             }
             continue;
         }
-        let (is_backing, clean_body) = if let Some(rest) = body
+        let (is_backing, clean_body_raw) = if let Some(rest) = body
             .strip_prefix("[bg:")
             .or_else(|| body.strip_prefix("[BG:"))
         {
@@ -174,6 +315,7 @@ pub fn parse_lrc(raw: &str, provider: &str) -> LyricsDocument {
         } else {
             (false, body)
         };
+        let clean_body = strip_voice_prefix(clean_body_raw);
         let (clean_text, words) = parse_enhanced_lrc_words(clean_body);
         if !words.is_empty() {
             has_word_sync = true;
@@ -239,7 +381,7 @@ pub fn parse_lrc(raw: &str, provider: &str) -> LyricsDocument {
             .join("\n")
     };
 
-    LyricsDocument {
+    sanitize_document(LyricsDocument {
         provider: provider.to_string(),
         format: if has_word_sync {
             "enhanced_lrc".to_string()
@@ -252,10 +394,11 @@ pub fn parse_lrc(raw: &str, provider: &str) -> LyricsDocument {
         word_synced: has_word_sync,
         lines,
         plain_text,
-    }
+    })
 }
 
 fn parse_enhanced_lrc_words(body: &str) -> (String, Vec<LyricsWord>) {
+    let body = strip_voice_prefix(body);
     if !body.contains('<') || !body.contains('>') {
         return (body.to_string(), Vec::new());
     }
@@ -267,7 +410,10 @@ fn parse_enhanced_lrc_words(body: &str) -> (String, Vec<LyricsWord>) {
     while let Some(open_idx) = rest.find('<') {
         let before = &rest[..open_idx];
         if !before.is_empty() && words.is_empty() {
-            full_text.push_str(before);
+            let cleaned_before = strip_voice_prefix(before);
+            if !cleaned_before.is_empty() {
+                full_text.push_str(cleaned_before);
+            }
         }
         let after_open = &rest[open_idx + 1..];
         let Some(close_idx) = after_open.find('>') else {
@@ -278,7 +424,10 @@ fn parse_enhanced_lrc_words(body: &str) -> (String, Vec<LyricsWord>) {
 
         if let Some(ts) = parse_timestamp_ms(tag) {
             let next_open = after_close.find('<').unwrap_or(after_close.len());
-            let word_text = after_close[..next_open].trim();
+            let mut word_text = after_close[..next_open].trim();
+            if words.is_empty() {
+                word_text = strip_voice_prefix(word_text).trim();
+            }
             if !word_text.is_empty() {
                 if !full_text.is_empty() && !full_text.ends_with(' ') {
                     full_text.push(' ');
@@ -299,10 +448,11 @@ fn parse_enhanced_lrc_words(body: &str) -> (String, Vec<LyricsWord>) {
         }
     }
 
+    strip_voice_prefix_from_words(&mut words);
     if words.is_empty() {
-        (body.to_string(), Vec::new())
+        (strip_voice_prefix(body).to_string(), Vec::new())
     } else {
-        (full_text.trim().to_string(), words)
+        (strip_voice_prefix(full_text.trim()).trim().to_string(), words)
     }
 }
 
@@ -480,14 +630,14 @@ pub fn parse_ttml(raw: &str, provider: &str) -> LyricsDocument {
         .collect::<Vec<_>>()
         .join("\n");
 
-    LyricsDocument {
+    sanitize_document(LyricsDocument {
         provider: provider.to_string(),
         format: "ttml".to_string(),
         synced: !lines.is_empty(),
         word_synced: has_word_sync,
         lines,
         plain_text,
-    }
+    })
 }
 
 fn sanitize_lyrics_input(raw: &str) -> String {
@@ -605,14 +755,14 @@ pub fn parse_lokal_private_json(raw: &str, provider: &str) -> Option<LyricsDocum
     } else {
         "plain"
     };
-    Some(LyricsDocument {
+    Some(sanitize_document(LyricsDocument {
         provider: provider.to_string(),
         format: format.to_string(),
         synced,
         word_synced: has_word_sync,
         lines,
         plain_text,
-    })
+    }))
 }
 
 pub fn parse_auto(raw: &str, provider: &str) -> LyricsDocument {
@@ -976,11 +1126,7 @@ pub fn save_lyrics_cache(
     raw: &str,
 ) -> Result<LyricsDocument, String> {
     let key = lyrics_cache_key(artist, title, album);
-    let doc = if format == "ttml" {
-        parse_ttml(raw, provider)
-    } else {
-        parse_lrc(raw, provider)
-    };
+    let doc = parse_by_format(raw, provider, format);
     db.put_cached_lyrics(&key, provider, format, raw)?;
     Ok(doc)
 }
@@ -1874,5 +2020,29 @@ mod tests {
     fn base64_decode_handles_kugou_lrc() {
         let decoded = base64_decode("WzAwOjAxLjAwXUhlbGxv").expect("decoded");
         assert_eq!(String::from_utf8(decoded).unwrap(), "[00:01.00]Hello");
+    }
+
+    #[test]
+    fn strips_voice_agent_prefixes_everywhere() {
+        let raw = concat!(
+            "[00:01.00]v1: I deserve to be\n",
+            "[00:03.00]v3: All you gotta do is meet me halfway there\n",
+            "[00:05.00] v1: <00:05.00>With <00:05.40>somebody\n",
+            "[00:07.00][v1:]Hello\n",
+            "[00:09.00]v1：Fullwidth colon\n",
+            "[00:11.00]<00:11.00>v2: <00:11.30>Nested"
+        );
+        let doc = parse_lrc(raw, "test");
+        let vocal: Vec<_> = doc.lines.iter().filter(|l| !l.is_gap).collect();
+        assert_eq!(vocal[0].text, "I deserve to be");
+        assert_eq!(vocal[1].text, "All you gotta do is meet me halfway there");
+        assert_eq!(vocal[2].text, "With somebody");
+        assert_eq!(vocal[2].words[0].text, "With");
+        assert_eq!(vocal[3].text, "Hello");
+        assert_eq!(vocal[4].text, "Fullwidth colon");
+        assert_eq!(vocal[5].text, "Nested");
+        assert_eq!(vocal[5].words[0].text, "Nested");
+        assert!(!doc.plain_text.contains("v1:"));
+        assert!(!doc.plain_text.contains("v3:"));
     }
 }

@@ -803,8 +803,13 @@ class MorneyePackages(private val context: Context) {
                 30 * 60_000L
             ) as? JSONObject
             if (result == null || !result.optBoolean("success")) {
-                throw MorneyePackageError(result?.optString("error_message")?.takeIf { it.isNotBlank() }
-                    ?: result?.optString("error")?.takeIf { it.isNotBlank() } ?: "The addon download failed")
+                val errMsg = result?.optString("error_message")?.takeIf { it.isNotBlank() }
+                    ?: result?.optString("error")?.takeIf { it.isNotBlank() } ?: "The addon download failed"
+                com.lokal.music.nativeapp.core.LokalDiagnostics.warn(
+                    "Morneye",
+                    "fetch(${addon.displayName}/${hit.id}) failed: $errMsg"
+                )
+                throw MorneyePackageError(errMsg)
             }
             val needsFfmpeg = result.optBoolean("requires_ffmpeg") ||
                 ((result.has("decryption") || result.optString("decryption_key").isNotBlank()) &&
@@ -835,8 +840,11 @@ class MorneyePackages(private val context: Context) {
         for (addon in _addons.value.filter { it.enabled }) {
             try {
                 out += searchOne(addon, query, limit)
-            } catch (_: Throwable) {
-                // skipped so other add-ons keep working
+            } catch (e: Throwable) {
+                com.lokal.music.nativeapp.core.LokalDiagnostics.warn(
+                    "Morneye",
+                    "search(${addon.displayName}) failed: ${e.message ?: e.javaClass.simpleName}"
+                )
             }
         }
         return out

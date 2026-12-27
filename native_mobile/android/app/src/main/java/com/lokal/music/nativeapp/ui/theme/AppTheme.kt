@@ -233,10 +233,10 @@ fun LokalNativeTheme(
         surface3 = Color(themeId.surface3Hex),
         border = Color(themeId.borderHex),
         border2 = Color(themeId.border2Hex),
-        glassBg = if (isLight) Color(0xD6FFFFFF) else Color(0xB8121214),
-        glassBgStrong = if (isLight) Color(0xEBFFFFFF) else Color(0xD9101012),
-        glassRim = if (isLight) Color(0x26000000) else Color(0x22FFFFFF),
-        glassRimInner = if (isLight) Color(0x66FFFFFF) else Color(0x14FFFFFF),
+        glassBg = if (isLight) Color(0x52FFFFFF) else Color(0x40121216),
+        glassBgStrong = if (isLight) Color(0x70FFFFFF) else Color(0x5C0E0E12),
+        glassRim = if (isLight) Color(0x33000000) else Color(0x40FFFFFF),
+        glassRimInner = if (isLight) Color(0xA6FFFFFF) else Color(0x2EFFFFFF),
         cardBorderTop = Color(themeId.borderHex),
         cardBorderBottom = Color(themeId.borderHex).copy(alpha = 0.55f),
         textPrimary = Color(themeId.textHex),
@@ -403,35 +403,68 @@ fun Modifier.obsidianCard(
 )
 
 /**
- * Optical Liquid Glass surface (`.lokal-glass` / `.lokal-glass-strong`):
- * Saturated frosted container with 1px rim border (`rgba(255,255,255,0.13)`) and top specular highlight.
- * Automatically simplifies shadow/blur weight in Performance/Ultra rendering budgets.
+ * Optical Clear Liquid Glass surface (iOS 26/27 Liquid Glass — NO frost):
+ * Transparent specular refractive container with crisp 1dp glass rim and top-to-bottom
+ * optical sheen. Zero AGSL Haze blur shader, eliminating Samsung AdrenoVK shader compilation
+ * stalls while delivering crisp clear liquid glass aesthetics across all devices.
  */
 @Composable
 fun Modifier.lokalGlass(
     cornerRadius: Dp = LokalRadius.Xxl,
     strong: Boolean = false,
     highlightColor: Color? = null,
-    /** When set (and the rendering budget is Full) the content behind is genuinely blurred. */
-    hazeState: HazeState? = null
+    /** Retained for call-site compatibility; clear Liquid Glass never runs a frost/Haze shader. */
+    @Suppress("UNUSED_PARAMETER") hazeState: HazeState? = null
 ): Modifier {
     val palette = LocalLokalPalette.current
     val shape = RoundedCornerShape(cornerRadius)
     val isUltra = palette.renderingBudget == RenderingBudget.ULTRA
-    val baseFill = if (strong) palette.glassBgStrong else palette.glassBg
-    val topSpecular = if (isUltra) baseFill else palette.glassRimInner.compositeOver(baseFill)
-    val rimBrush = if (highlightColor != null) {
+    val bodyFill = if (palette.isLight) {
+        if (strong) Color(0x70FFFFFF) else Color(0x52FFFFFF)
+    } else {
+        if (strong) Color(0x5C0E0E12) else Color(0x40121216)
+    }
+    val surfaceBrush = if (isUltra) {
+        Brush.verticalGradient(listOf(bodyFill, bodyFill))
+    } else if (palette.isLight) {
         Brush.verticalGradient(
             listOf(
-                highlightColor.copy(alpha = 0.55f),
-                palette.glassRim
+                Color.White.copy(alpha = if (strong) 0.56f else 0.44f),
+                bodyFill,
+                Color.White.copy(alpha = 0.24f)
             )
         )
     } else {
         Brush.verticalGradient(
             listOf(
-                if (palette.isLight) Color.Black.copy(alpha = 0.10f) else Color.White.copy(alpha = 0.16f),
-                if (palette.isLight) Color.Black.copy(alpha = 0.05f) else Color.White.copy(alpha = 0.07f)
+                Color.White.copy(alpha = if (strong) 0.18f else 0.14f),
+                bodyFill,
+                Color.White.copy(alpha = 0.05f)
+            )
+        )
+    }
+    val rimBrush = if (highlightColor != null) {
+        Brush.verticalGradient(
+            listOf(
+                highlightColor.copy(alpha = 0.68f),
+                Color.White.copy(alpha = if (palette.isLight) 0.35f else 0.16f),
+                highlightColor.copy(alpha = 0.26f)
+            )
+        )
+    } else if (palette.isLight) {
+        Brush.verticalGradient(
+            listOf(
+                Color.White.copy(alpha = 0.78f),
+                Color.Black.copy(alpha = 0.10f),
+                Color.White.copy(alpha = 0.42f)
+            )
+        )
+    } else {
+        Brush.verticalGradient(
+            listOf(
+                Color.White.copy(alpha = 0.38f),
+                Color.White.copy(alpha = 0.10f),
+                Color.White.copy(alpha = 0.20f)
             )
         )
     }
@@ -439,26 +472,14 @@ fun Modifier.lokalGlass(
         .then(
             if (isUltra) Modifier
             else Modifier.shadow(
-                elevation = if (strong) 18.dp else 12.dp,
+                elevation = if (strong) 16.dp else 10.dp,
                 shape = shape,
-                ambientColor = Color.Black.copy(alpha = if (palette.isLight) 0.14f else 0.52f),
-                spotColor = Color.Black.copy(alpha = if (palette.isLight) 0.16f else 0.58f)
+                ambientColor = Color.Black.copy(alpha = if (palette.isLight) 0.10f else 0.38f),
+                spotColor = Color.Black.copy(alpha = if (palette.isLight) 0.12f else 0.44f)
             )
         )
         .clip(shape)
-        .then(
-            if (hazeState != null && palette.renderingBudget == RenderingBudget.FULL) {
-                Modifier.hazeEffect(hazeState) {
-                    blurRadius = 24.dp
-                    noiseFactor = 0.02f
-                }
-            } else Modifier
-        )
-        .background(
-            Brush.verticalGradient(
-                listOf(topSpecular, baseFill)
-            )
-        )
+        .background(surfaceBrush)
         .border(width = 1.dp, brush = rimBrush, shape = shape)
 }
 

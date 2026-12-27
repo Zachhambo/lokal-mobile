@@ -167,11 +167,14 @@ pub extern "system" fn Java_com_lokal_music_nativeapp_morneye_MorneyeBridge_nati
     let (Ok(method), Ok(args)) = (read_string(&mut env, &method), read_string(&mut env, &args)) else { return };
     let Some(entry) = entry(handle) else { return };
     std::thread::spawn(move || {
+        // Keep the JVM thread attached until `entry` (which owns `GlobalRef`) is dropped.
+        let _attach = entry.vm.attach_current_thread();
         let result = futures::executor::block_on(entry.engine.invoke(method, args, timeout_ms.max(0) as u64));
         match result {
             Ok(json) => report(&entry, request, true, json),
             Err(error) => report(&entry, request, false, error),
         }
+        drop(entry);
     });
 }
 
@@ -188,8 +191,11 @@ pub extern "system" fn Java_com_lokal_music_nativeapp_morneye_MorneyeBridge_nati
     let Ok(args) = read_string(&mut env, &args) else { return };
     let Some(entry) = entry(handle) else { return };
     std::thread::spawn(move || {
+        // Keep the JVM thread attached until `entry` (which owns `GlobalRef`) is dropped.
+        let _attach = entry.vm.attach_current_thread();
         let error = futures::executor::block_on(entry.engine.callback(callback_id.max(0) as u64, args));
         report(&entry, request, true, error);
+        drop(entry);
     });
 }
 

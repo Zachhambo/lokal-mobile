@@ -170,7 +170,7 @@ class MorneyeHost(
                 else return JSONObject().put("success", false).put("error", "file.$action is not available to this add-on")
             "session" -> return sessionCall(action, args)
             "auth" -> return authCall(action, args)
-            "ffmpeg" -> return JSONObject().put("success", false).put("error", "ffmpeg.$action is not supported in this build yet")
+            "ffmpeg" -> return ffmpegCall(action, args)
             "http" -> return http(action, args)
             "storage", "credentials" -> return storageCall(name, action, args)
             "url" -> return when (action) {
@@ -190,6 +190,71 @@ class MorneyeHost(
             "base64Bytes" -> Base64.encodeToString(bytesOf(arg(0)), Base64.NO_WRAP)
             "decodeBase64Bytes" -> JSONObject().put("__bytes", bytesJson(decodeB64("${arg(0) ?: ""}")))
             else -> throw MorneyeException("Unsupported host call: $method")
+        }
+    }
+
+    // ---- ffmpeg (metadata probe via Android MediaExtractor / MediaMetadataRetriever) ---
+
+    private suspend fun ffmpegCall(action: String, args: JSONArray): Any? = withContext(Dispatchers.IO) {
+        if (action != "getInfo") {
+            return@withContext JSONObject().put("success", false).put("error", "ffmpeg.$action is not supported in this build yet")
+        }
+        val rawPath = args.optString(0)
+        try {
+            val file = sandboxed(rawPath)
+            if (!file.isFile) {
+                return@withContext JSONObject().put("success", false).put("error", "File not found")
+            }
+            val retriever = android.media.MediaMetadataRetriever()
+            var durationMs = 0L
+            var mime = ""
+            var bitrate = 0
+            var sampleRate = 0
+            var channels = 0
+            try {
+                retriever.setDataSource(file.absolutePath)
+                durationMs = retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+                mime = retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_MIMETYPE).orEmpty()
+                bitrate = retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_BITRATE)?.toIntOrNull() ?: 0
+                sampleRate = retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_SAMPLERATE)?.toIntOrNull() ?: 0
+            } finally {
+                runCatching { retriever.release() }
+            }
+            val extractor = android.media.MediaExtractor()
+            try {
+                extractor.setDataSource(file.absolutePath)
+                for (i in 0 until extractor.trackCount) {
+                    val fmt = extractor.getTrackFormat(i)
+                    val trackMime = fmt.getString(android.media.MediaFormat.KEY_MIME).orEmpty()
+                    if (trackMime.startsWith("audio/")) {
+                        if (mime.isBlank()) mime = trackMime
+                        if (sampleRate == 0 && fmt.containsKey(android.media.MediaFormat.KEY_SAMPLE_RATE)) {
+                            sampleRate = fmt.getInteger(android.media.MediaFormat.KEY_SAMPLE_RATE)
+                        }
+                        if (fmt.containsKey(android.media.MediaFormat.KEY_CHANNEL_COUNT)) {
+                            channels = fmt.getInteger(android.media.MediaFormat.KEY_CHANNEL_COUNT)
+                        }
+                        break
+                    }
+                }
+            } catch (_: Throwable) {
+                // Keep MediaMetadataRetriever values
+            } finally {
+                runCatching { extractor.release() }
+            }
+            JSONObject()
+                .put("success", true)
+                .put("size", file.length())
+                .put("duration", durationMs / 1000.0)
+                .put("duration_ms", durationMs)
+                .put("format", mime.substringAfter('/').ifBlank { file.extension.lowercase() })
+                .put("codec", mime.substringAfter('/').ifBlank { file.extension.lowercase() })
+                .put("mime", mime)
+                .put("bitrate", bitrate)
+                .put("sample_rate", sampleRate)
+                .put("channels", channels)
+        } catch (e: Throwable) {
+            JSONObject().put("success", false).put("error", e.message ?: "ffmpeg.getInfo failed")
         }
     }
 
@@ -287,12 +352,23 @@ class MorneyeHost(
             }
             val status = c.responseCode
             if (status in 300..399 && c.getHeaderField("Location") != null) {
-                if (directMedia) { c.disconnect(); throw MorneyeException("Redirect disallowed for directMedia") }
-                if (++redirects > 5) throw MorneyeException("Too many redirects")
-                val nextUrl = MorneyeNetwork.validate(URI(url.toString()).resolve(c.getHeaderField("Location")).toString(), permissions)
+                if (++redirects > 5) { c.disconnect(); throw MorneyeException("Too many redirects") }
+                val location = c.getHeaderField("Location")
+                val resolved = URI(url.toString()).resolve(location)
+                val nextUrl = if (directMedia) {
+                    if (resolved.scheme?.lowercase() != "https" || resolved.host.isNullOrBlank()) {
+                        c.disconnect()
+                        throw MorneyeException("Redirect target must be a public HTTPS URL")
+                    }
+                    checkAddress(resolved.host.lowercase())
+                    resolved.toURL()
+                } else {
+                    MorneyeNetwork.validate(resolved.toString(), permissions)
+                }
                 if (!nextUrl.host.equals(url.host, ignoreCase = true)) {
                     headers.keys.removeAll { k ->
                         k.equals("authorization", true) || k.equals("cookie", true) ||
+                            k.equals("x-api-key", true) ||
                             (k.lowercase().startsWith("x-") && k.lowercase().contains("token"))
                     }
                 }
@@ -362,9 +438,19 @@ class MorneyeHost(
                     val st = c.responseCode
                     storeCookies(currentUrl.host, c.headerFields["Set-Cookie"])
                     if (st in 300..399 && c.getHeaderField("Location") != null) {
-                        if (directMedia) { c.disconnect(); throw MorneyeException("Redirect disallowed for directMedia") }
                         if (++redirects > 5) { c.disconnect(); throw MorneyeException("Too many redirects") }
-                        val nextUrl = MorneyeNetwork.validate(URI(currentUrl.toString()).resolve(c.getHeaderField("Location")).toString(), permissions)
+                        val location = c.getHeaderField("Location")
+                        val resolved = URI(currentUrl.toString()).resolve(location)
+                        val nextUrl = if (directMedia) {
+                            if (resolved.scheme?.lowercase() != "https" || resolved.host.isNullOrBlank()) {
+                                c.disconnect()
+                                throw MorneyeException("Redirect target must be a public HTTPS URL")
+                            }
+                            checkAddress(resolved.host.lowercase())
+                            resolved.toURL()
+                        } else {
+                            MorneyeNetwork.validate(resolved.toString(), permissions)
+                        }
                         if (!nextUrl.host.equals(currentUrl.host, ignoreCase = true)) {
                             headers.keys.removeAll { k ->
                                 k.equals("authorization", true) || k.equals("cookie", true) ||

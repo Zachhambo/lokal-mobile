@@ -474,64 +474,98 @@ pub fn kouzu_resolve_stream(db: &LibraryDb, video_id: &str, prefer_saver: bool) 
         return Err("Missing video ID for Kouzu stream.".to_string());
     }
     let meta_url = format!("https://{KOUZU_HOST}/api/v1/stream?id={}", percent_encode(vid));
-    let resp = agent()
-        .get(&meta_url)
-        .set("X-API-Key", &key)
-        .set("Authorization", &format!("Bearer {key}"))
-        .set("Accept", "application/json")
-        .call()
-        .map_err(|e| match e {
-            ureq::Error::Status(401 | 403, _) => {
-                "Your Kouzu API key was rejected. Update it in Online Sources.".to_string()
-            }
-            ureq::Error::Status(429, _) => {
-                "Your Kouzu daily stream quota has been reached.".to_string()
-            }
-            ureq::Error::Status(404, _) => {
-                let vid_owned = vid.to_string();
-                let key_owned = key.clone();
-                let _ = std::thread::spawn(move || {
-                    let _ = agent()
-                        .get(&format!("https://{KOUZU_HOST}/api/v1/stream/add?id={}", percent_encode(&vid_owned)))
-                        .set("X-API-Key", &key_owned)
-                        .set("Authorization", &format!("Bearer {key_owned}"))
-                        .call();
-                });
-                "This track is not cached on Kouzu yet — queued for caching. Try again in a moment.".to_string()
-            }
-            ureq::Error::Status(code, _) => format!("Kouzu stream lookup failed (HTTP {code})."),
-            other => format!("Could not reach Kouzu: {other}"),
-        })?;
-    let body: Value = resp
-        .into_json()
-        .map_err(|e| format!("Invalid Kouzu stream JSON: {e}"))?;
+    let add_url = format!("https://{KOUZU_HOST}/api/v1/stream/add?id={}", percent_encode(vid));
 
-    let mut lossless_urls: Vec<String> = Vec::new();
-    let mut m4a_urls: Vec<String> = Vec::new();
-    let push_urls = |out: &mut Vec<String>, single: Option<&Value>, list: Option<&Value>| {
-        if let Some(u) = single.and_then(|v| v.as_str()).filter(|s| s.starts_with("https://")) {
-            out.push(u.to_string());
+    let trigger_cache = || {
+        let _ = agent()
+            .get(&add_url)
+            .timeout(Duration::from_secs(5))
+            .set("X-API-Key", &key)
+            .set("Authorization", &format!("Bearer {key}"))
+            .call();
+    };
+
+    let fetch_meta = || -> Result<Option<Value>, String> {
+        match agent()
+            .get(&meta_url)
+            .set("X-API-Key", &key)
+            .set("Authorization", &format!("Bearer {key}"))
+            .set("Accept", "application/json")
+            .call()
+        {
+            Ok(resp) => resp
+                .into_json::<Value>()
+                .map(Some)
+                .map_err(|e| format!("Invalid Kouzu stream JSON: {e}")),
+            Err(ureq::Error::Status(401 | 403, _)) => Err(
+                "Your Kouzu API key was rejected. Update it in Online Sources.".to_string(),
+            ),
+            Err(ureq::Error::Status(429, _)) => Err(
+                "Your Kouzu daily stream quota has been reached.".to_string(),
+            ),
+            Err(ureq::Error::Status(404 | 202, _)) => Ok(None),
+            Err(ureq::Error::Status(code, _)) => {
+                Err(format!("Kouzu stream lookup failed (HTTP {code})."))
+            }
+            Err(other) => Err(format!("Could not reach Kouzu: {other}")),
         }
-        if let Some(arr) = list.and_then(|v| v.as_array()) {
-            for item in arr {
-                if let Some(u) = item.as_str().filter(|s| s.starts_with("https://")) {
-                    let s = u.to_string();
-                    if !out.contains(&s) {
-                        out.push(s);
+    };
+
+    let extract_ordered = |body: &Value| -> (Vec<String>, Vec<String>) {
+        let mut lossless_urls: Vec<String> = Vec::new();
+        let mut m4a_urls: Vec<String> = Vec::new();
+        let push_urls = |out: &mut Vec<String>, single: Option<&Value>, list: Option<&Value>| {
+            if let Some(u) = single.and_then(|v| v.as_str()).filter(|s| s.starts_with("https://")) {
+                out.push(u.to_string());
+            }
+            if let Some(arr) = list.and_then(|v| v.as_array()) {
+                for item in arr {
+                    if let Some(u) = item.as_str().filter(|s| s.starts_with("https://")) {
+                        let s = u.to_string();
+                        if !out.contains(&s) {
+                            out.push(s);
+                        }
                     }
                 }
             }
+        };
+        let avail_lossless = body.pointer("/available/lossless").and_then(|v| v.as_bool()).unwrap_or(true);
+        let avail_m4a = body.pointer("/available/m4a").and_then(|v| v.as_bool()).unwrap_or(true);
+        if avail_lossless {
+            push_urls(&mut lossless_urls, body.get("losslessUrl"), body.get("losslessUrls"));
         }
+        if avail_m4a {
+            push_urls(&mut m4a_urls, body.get("m4aUrl"), body.get("m4aUrls"));
+        }
+        (lossless_urls, m4a_urls)
     };
-    let avail_lossless = body.pointer("/available/lossless").and_then(|v| v.as_bool()).unwrap_or(true);
-    let avail_m4a = body.pointer("/available/m4a").and_then(|v| v.as_bool()).unwrap_or(true);
-    if avail_lossless {
-        push_urls(&mut lossless_urls, body.get("losslessUrl"), body.get("losslessUrls"));
+
+    let mut triggered = false;
+    let mut lossless_urls: Vec<String> = Vec::new();
+    let mut m4a_urls: Vec<String> = Vec::new();
+    let retry_waits_ms = [0u64, 1500, 2500, 3500];
+    for (attempt, wait_ms) in retry_waits_ms.iter().enumerate() {
+        if *wait_ms > 0 {
+            std::thread::sleep(Duration::from_millis(*wait_ms));
+        }
+        match fetch_meta()? {
+            Some(body) => {
+                let (l, m) = extract_ordered(&body);
+                lossless_urls = l;
+                m4a_urls = m;
+                if !lossless_urls.is_empty() || !m4a_urls.is_empty() {
+                    break;
+                }
+            }
+            None => {}
+        }
+        if !triggered && attempt == 0 {
+            triggered = true;
+            trigger_cache();
+        }
     }
-    if avail_m4a {
-        push_urls(&mut m4a_urls, body.get("m4aUrl"), body.get("m4aUrls"));
-    }
-    if lossless_urls.is_empty() && !prefer_saver {
+
+    if lossless_urls.is_empty() && !prefer_saver && !triggered {
         let vid_owned = vid.to_string();
         let key_owned = key.clone();
         let _ = std::thread::spawn(move || {

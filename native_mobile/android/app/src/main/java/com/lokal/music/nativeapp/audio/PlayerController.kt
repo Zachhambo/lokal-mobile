@@ -597,6 +597,18 @@ class PlayerController(
             if (tracks.isNotEmpty() && core.getSetting("flutter_playlists_v4_hydrated") != "true") {
                 FlutterMigration.reconcileFlutterPlaylists(context, core)
             }
+            val needsArtworkMigration = core.getSetting("artwork_uri_v2_migrated") != "1" &&
+                tracks.any { tr ->
+                    val art = tr.artworkUri.orEmpty()
+                    art.contains("/audio/albumart/") || art.contains("embedded-artwork:")
+                }
+            if (needsArtworkMigration) {
+                core.setSetting("artwork_uri_v2_migrated", "1")
+                scope.launch(Dispatchers.IO) {
+                    delay(1200)
+                    scanDeviceLibrary()
+                }
+            }
             val recent = core.recentlyPlayed()
             val historyFull = core.playHistoryList(500, 0)
             val mixes = core.smartMixes()
@@ -3072,11 +3084,21 @@ class PlayerController(
     ): Boolean = withContext(Dispatchers.IO) {
         val query = "$artist $title".trim()
         val search = core.onlineSearchAll(query, limit = 8)
-        val match = search.tracks.firstOrNull {
-            it.title.equals(title, ignoreCase = true)
-        } ?: search.tracks.firstOrNull()
-        if (match != null) {
-            withContext(Dispatchers.Main) { playOnlineTrack(match) }
+        val ordered = search.tracks.sortedByDescending { it.title.equals(title, ignoreCase = true) }
+        for (cand in ordered) {
+            val resolved = resolveOnlineStreamSync(cand.copy(artworkUrl = cand.artworkUrl ?: artworkUrl), "online:${cand.sourceId}:${cand.id}")
+            if (resolved != null) {
+                withContext(Dispatchers.Main) {
+                    playQueue(listOf(resolved), startIndex = 0, source = cand.sourceName, keepShuffleOrder = true)
+                }
+                return@withContext true
+            }
+        }
+        val morneyeTrack = resolveTrackFromMorneye(title, artist, durationMs, artworkUrl)
+        if (morneyeTrack != null) {
+            withContext(Dispatchers.Main) {
+                playQueue(listOf(morneyeTrack), startIndex = 0, source = "Morneye", keepShuffleOrder = true)
+            }
             return@withContext true
         }
         if (!previewUrl.isNullOrBlank()) {
@@ -3834,13 +3856,60 @@ class PlayerController(
         }
     }
 
+    private suspend fun resolveTrackFromMorneye(
+        title: String,
+        artist: String,
+        durationMs: Long,
+        artworkUrl: String?,
+        fixedId: String? = null
+    ): Track? {
+        return try {
+            val morneye = (context.applicationContext as? com.lokal.music.nativeapp.LokalNativeApplication)?.morneye
+                ?: return null
+            val query = "$artist $title".trim()
+            if (query.isBlank()) return null
+            val hits = morneye.search(query, limit = 6)
+            if (hits.isEmpty()) return null
+            val best = hits.maxByOrNull { h ->
+                var score = 0
+                if (h.title.equals(title, ignoreCase = true)) score += 6
+                else if (h.title.contains(title, ignoreCase = true) || title.contains(h.title, ignoreCase = true)) score += 3
+                if (artist.isNotBlank() && h.artist.contains(artist, ignoreCase = true)) score += 4
+                if (durationMs > 0L && (h.durationMs ?: 0L) > 0L) {
+                    val diff = kotlin.math.abs((h.durationMs ?: 0L) - durationMs)
+                    if (diff <= 5_000L) score += 3 else if (diff <= 15_000L) score += 1
+                }
+                score
+            } ?: return null
+            val file = morneye.fetch(best, preferAtmos = _state.value.preferDolbyAtmos)
+            val atmosVerified = LokalAtmos.isAtmosFile(file.path)
+            Track(
+                id = fixedId ?: "morneye:${best.addonKey}:${best.id}",
+                title = best.title,
+                artist = best.artist,
+                album = best.album ?: "",
+                durationMs = best.durationMs ?: durationMs,
+                uri = Uri.fromFile(file).toString(),
+                artworkUri = best.artworkUrl ?: artworkUrl,
+                codec = file.extension.uppercase().ifBlank { "FLAC" },
+                qualityTier = best.quality?.takeIf { it.isNotBlank() } ?: "Lossless",
+                isRemoteStream = false,
+                hasAtmos = atmosVerified
+            )
+        } catch (e: Throwable) {
+            LokalDiagnostics.warn("Morneye", "Fallback resolve($artist - $title) failed: ${e.message ?: e.javaClass.simpleName}")
+            null
+        }
+    }
+
     private suspend fun resolveDiscoveryToTrack(pendingId: String, dt: DiscoveryTrack): Track? {
         resolvedPendingCache[pendingId]?.takeIf {
             SystemClock.uptimeMillis() - it.first < 20 * 60 * 1000L
         }?.let { return it.second }
 
-        val candidate: OnlineTrack = if (!dt.videoId.isNullOrBlank()) {
-            OnlineTrack(
+        var resolved: Track? = null
+        if (!dt.videoId.isNullOrBlank()) {
+            val ytCandidate = OnlineTrack(
                 id = dt.videoId,
                 title = dt.title,
                 artist = dt.artist,
@@ -3855,19 +3924,26 @@ class PlayerController(
                 quality = "HIGH",
                 needsStreamResolve = true
             )
-        } else {
-            val query = "${dt.artist} ${dt.title}".trim()
-            val best = runCatching { core.onlineSearchAll(query, limit = 6).tracks.firstOrNull() }.getOrNull()
-                ?: return null
-            best.copy(artworkUrl = best.artworkUrl ?: dt.artworkUrl)
+            resolved = resolveOnlineStreamSync(ytCandidate, pendingId)
         }
-
-        val resolved = resolveOnlineStreamSync(candidate, pendingId) ?: return null
-        resolvedPendingCache[pendingId] = SystemClock.uptimeMillis() to resolved
+        if (resolved == null) {
+            val query = "${dt.artist} ${dt.title}".trim()
+            val candidates = runCatching { core.onlineSearchAll(query, limit = 8).tracks }.getOrDefault(emptyList())
+            val ordered = candidates.sortedByDescending { it.title.equals(dt.title, ignoreCase = true) }
+            for (cand in ordered) {
+                resolved = resolveOnlineStreamSync(cand.copy(artworkUrl = cand.artworkUrl ?: dt.artworkUrl), pendingId)
+                if (resolved != null) break
+            }
+        }
+        if (resolved == null) {
+            resolved = resolveTrackFromMorneye(dt.title, dt.artist, dt.durationMs, dt.artworkUrl, fixedId = pendingId)
+        }
+        val finalTrack = resolved ?: return null
+        resolvedPendingCache[pendingId] = SystemClock.uptimeMillis() to finalTrack
         if (resolvedPendingCache.size > 120) {
             resolvedPendingCache.keys.firstOrNull()?.let { resolvedPendingCache.remove(it) }
         }
-        return resolved
+        return finalTrack
     }
 
     private suspend fun resolveOnlineStreamSync(track: OnlineTrack, fixedId: String): Track? {
@@ -4248,6 +4324,37 @@ class PlayerController(
                 }
             }
 
+            suspend fun tryFallback(primaryError: String): Boolean {
+                LokalDiagnostics.warn("Online", "Primary source ${track.sourceId}/${track.id} failed ($primaryError); trying fallback sources")
+                val query = "${track.artist} ${track.title}".trim()
+                if (query.isNotBlank()) {
+                    val altCandidates = runCatching { core.onlineSearchAll(query, limit = 8).tracks }
+                        .getOrDefault(emptyList())
+                        .filter { it.sourceId != track.sourceId }
+                        .sortedByDescending { it.title.equals(track.title, ignoreCase = true) }
+                    for (cand in altCandidates) {
+                        val resolved = resolveOnlineStreamSync(
+                            cand.copy(artworkUrl = cand.artworkUrl ?: track.artworkUrl),
+                            "online:${cand.sourceId}:${cand.id}"
+                        )
+                        if (resolved != null) {
+                            withContext(Dispatchers.Main) {
+                                playQueue(listOf(resolved), startIndex = 0, source = cand.sourceName, keepShuffleOrder = true)
+                            }
+                            return true
+                        }
+                    }
+                    val morneyeTrack = resolveTrackFromMorneye(track.title, track.artist, track.durationMs, track.artworkUrl)
+                    if (morneyeTrack != null) {
+                        withContext(Dispatchers.Main) {
+                            playQueue(listOf(morneyeTrack), startIndex = 0, source = "Morneye", keepShuffleOrder = true)
+                        }
+                        return true
+                    }
+                }
+                return false
+            }
+
             fun parseHeaders(obj: JSONObject?): Map<String, String> {
                 if (obj == null) return emptyMap()
                 val out = HashMap<String, String>()
@@ -4258,6 +4365,7 @@ class PlayerController(
                 return out
             }
 
+            var primaryErr: String? = null
             when {
                 track.sourceId == "ytm" -> {
                     val sess = core.ytmGetSession()
@@ -4275,13 +4383,13 @@ class PlayerController(
                         val obj = rustRes.getOrNull()
                         val u = obj?.optString("stream_url").orEmpty()
                         if (rustRes.isFailure || u.isBlank()) {
-                            fail(rustRes.exceptionOrNull()?.message ?: "Could not resolve YouTube audio stream.")
-                            return@launch
+                            primaryErr = rustRes.exceptionOrNull()?.message ?: "Could not resolve YouTube audio stream."
+                        } else {
+                            finalUrl = u
+                            finalHeaders = parseHeaders(obj?.optJSONObject("headers"))
+                            finalCodec = obj?.optString("codec")?.ifBlank { finalCodec } ?: finalCodec
+                            finalBitrate = obj?.optInt("bitrate_kbps", 0)?.takeIf { it > 0 }
                         }
-                        finalUrl = u
-                        finalHeaders = parseHeaders(obj?.optJSONObject("headers"))
-                        finalCodec = obj?.optString("codec")?.ifBlank { finalCodec } ?: finalCodec
-                        finalBitrate = obj?.optInt("bitrate_kbps", 0)?.takeIf { it > 0 }
                     }
                 }
 
@@ -4290,14 +4398,14 @@ class PlayerController(
                     val obj = res.getOrNull()
                     val u = obj?.optString("stream_url").orEmpty()
                     if (res.isFailure || u.isBlank()) {
-                        fail(res.exceptionOrNull()?.message ?: "Could not resolve SoundCloud stream.")
-                        return@launch
+                        primaryErr = res.exceptionOrNull()?.message ?: "Could not resolve SoundCloud stream."
+                    } else {
+                        finalUrl = u
+                        finalHeaders = parseHeaders(obj?.optJSONObject("headers"))
+                        finalCodec = obj?.optString("codec")?.ifBlank { finalCodec } ?: finalCodec
+                        finalQuality = obj?.optString("quality")?.ifBlank { finalQuality } ?: finalQuality
+                        finalBitrate = obj?.optInt("bitrate_kbps", 0)?.takeIf { it > 0 }
                     }
-                    finalUrl = u
-                    finalHeaders = parseHeaders(obj?.optJSONObject("headers"))
-                    finalCodec = obj?.optString("codec")?.ifBlank { finalCodec } ?: finalCodec
-                    finalQuality = obj?.optString("quality")?.ifBlank { finalQuality } ?: finalQuality
-                    finalBitrate = obj?.optInt("bitrate_kbps", 0)?.takeIf { it > 0 }
                 }
 
                 track.sourceId == "kouzu" -> {
@@ -4305,16 +4413,16 @@ class PlayerController(
                     val obj = res.getOrNull()
                     val u = obj?.optString("stream_url").orEmpty()
                     if (res.isFailure || u.isBlank()) {
-                        fail(res.exceptionOrNull()?.message ?: "Could not resolve Kouzu stream.")
-                        return@launch
+                        primaryErr = res.exceptionOrNull()?.message ?: "Could not resolve Kouzu stream."
+                    } else {
+                        finalUrl = u
+                        finalHeaders = parseHeaders(obj?.optJSONObject("headers"))
+                        finalCodec = obj?.optString("codec")?.ifBlank { finalCodec } ?: finalCodec
+                        finalQuality = obj?.optString("quality")?.ifBlank { finalQuality } ?: finalQuality
+                        finalBitrate = obj?.optInt("bitrate_kbps", 0)?.takeIf { it > 0 }
+                        finalSampleRate = obj?.optInt("sample_rate_hz", 0)?.takeIf { it > 0 }
+                        finalBitDepth = obj?.optInt("bit_depth", 0)?.takeIf { it > 0 }
                     }
-                    finalUrl = u
-                    finalHeaders = parseHeaders(obj?.optJSONObject("headers"))
-                    finalCodec = obj?.optString("codec")?.ifBlank { finalCodec } ?: finalCodec
-                    finalQuality = obj?.optString("quality")?.ifBlank { finalQuality } ?: finalQuality
-                    finalBitrate = obj?.optInt("bitrate_kbps", 0)?.takeIf { it > 0 }
-                    finalSampleRate = obj?.optInt("sample_rate_hz", 0)?.takeIf { it > 0 }
-                    finalBitDepth = obj?.optInt("bit_depth", 0)?.takeIf { it > 0 }
                 }
 
                 track.sourceId == "monochrome" -> {
@@ -4322,15 +4430,15 @@ class PlayerController(
                     val obj = res.getOrNull()
                     val u = obj?.optString("stream_url").orEmpty()
                     if (res.isFailure || u.isBlank()) {
-                        fail(res.exceptionOrNull()?.message ?: "Monochrome stream unavailable.")
-                        return@launch
+                        primaryErr = res.exceptionOrNull()?.message ?: "Monochrome stream unavailable."
+                    } else {
+                        finalUrl = u
+                        finalHeaders = parseHeaders(obj?.optJSONObject("headers"))
+                        finalCodec = obj?.optString("codec")?.ifBlank { finalCodec } ?: finalCodec
+                        finalQuality = obj?.optString("quality")?.ifBlank { finalQuality } ?: finalQuality
+                        finalSampleRate = obj?.optInt("sample_rate_hz", 0)?.takeIf { it > 0 }
+                        finalBitDepth = obj?.optInt("bit_depth", 0)?.takeIf { it > 0 }
                     }
-                    finalUrl = u
-                    finalHeaders = parseHeaders(obj?.optJSONObject("headers"))
-                    finalCodec = obj?.optString("codec")?.ifBlank { finalCodec } ?: finalCodec
-                    finalQuality = obj?.optString("quality")?.ifBlank { finalQuality } ?: finalQuality
-                    finalSampleRate = obj?.optInt("sample_rate_hz", 0)?.takeIf { it > 0 }
-                    finalBitDepth = obj?.optInt("bit_depth", 0)?.takeIf { it > 0 }
                 }
 
                 track.sourceId.startsWith("http:") -> {
@@ -4339,24 +4447,31 @@ class PlayerController(
                     val obj = res.getOrNull()
                     val u = obj?.optString("stream_url").orEmpty()
                     if (res.isFailure || u.isBlank()) {
-                        fail(res.exceptionOrNull()?.message ?: "Could not resolve HTTP add-on stream.")
-                        return@launch
+                        primaryErr = res.exceptionOrNull()?.message ?: "Could not resolve HTTP add-on stream."
+                    } else {
+                        finalUrl = u
+                        finalHeaders = parseHeaders(obj?.optJSONObject("headers"))
+                        finalCodec = obj?.optString("codec")?.ifBlank { finalCodec } ?: finalCodec
+                        finalQuality = obj?.optString("quality")?.ifBlank { finalQuality } ?: finalQuality
                     }
-                    finalUrl = u
-                    finalHeaders = parseHeaders(obj?.optJSONObject("headers"))
-                    finalCodec = obj?.optString("codec")?.ifBlank { finalCodec } ?: finalCodec
-                    finalQuality = obj?.optString("quality")?.ifBlank { finalQuality } ?: finalQuality
                 }
 
                 track.needsStreamResolve -> {
                     val resolved = core.soundcloudResolveStream(track.streamUrl)
                     val u = resolved.getOrNull().orEmpty()
                     if (resolved.isFailure || u.isBlank()) {
-                        fail(resolved.exceptionOrNull()?.message ?: "Could not resolve stream URL.")
-                        return@launch
+                        primaryErr = resolved.exceptionOrNull()?.message ?: "Could not resolve stream URL."
+                    } else {
+                        finalUrl = u
                     }
-                    finalUrl = u
                 }
+            }
+
+            if (primaryErr != null) {
+                if (!tryFallback(primaryErr)) {
+                    fail(primaryErr)
+                }
+                return@launch
             }
 
             if (finalUrl.isBlank()) {
@@ -4702,7 +4817,17 @@ class PlayerController(
             .setArtist(track.artist)
             .setAlbumTitle(track.album)
             .apply {
-                track.artworkUri?.let { setArtworkUri(Uri.parse(it)) }
+                track.artworkUri?.takeIf { it.isNotBlank() }?.let { rawArt ->
+                    val artUri = when {
+                        rawArt.contains("/audio/media/") -> {
+                            val cached = com.lokal.music.nativeapp.core.LocalAudioArtFetcher.cachedThumbFile(context, rawArt)
+                            if (cached != null) Uri.fromFile(cached) else null
+                        }
+                        rawArt.startsWith("/") -> Uri.fromFile(File(rawArt))
+                        else -> Uri.parse(rawArt)
+                    }
+                    if (artUri != null) setArtworkUri(artUri)
+                }
             }
             .build()
         val uriLower = track.uri.lowercase()

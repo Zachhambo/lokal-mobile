@@ -24,12 +24,25 @@ import androidx.compose.animation.Crossfade
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.EaseInOutCubic
+import androidx.compose.animation.core.EaseOutCubic
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathOperation
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import com.lokal.music.nativeapp.ui.components.ShareCardStudioContent
+import com.lokal.music.nativeapp.ui.components.SongInfoDetailsContent
+import kotlin.math.PI
+import kotlin.math.sin
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
@@ -219,6 +232,15 @@ fun NowPlayingFullSheet(
     var liveMotionFrame by remember(track?.id) { mutableStateOf<ImageBitmap?>(null) }
     var liveVideoFrame by remember(track?.id, videoStageOpen) { mutableStateOf<ImageBitmap?>(null) }
     var spaceModeOpen by remember { mutableStateOf(false) }
+    val spaceProgress = remember { Animatable(0f) }
+    var spaceCoverRect by remember { mutableStateOf(Rect.Zero) }
+    LaunchedEffect(spaceModeOpen) {
+        if (spaceModeOpen) {
+            spaceProgress.animateTo(1f, tween(durationMillis = 620, easing = LinearEasing))
+        } else {
+            spaceProgress.animateTo(0f, tween(durationMillis = 500, easing = LinearEasing))
+        }
+    }
     var clearViewHidden by remember { mutableStateOf(false) }
     var moreMenuOpen by remember { mutableStateOf(false) }
     var appearanceSheetOpen by remember { mutableStateOf(false) }
@@ -412,6 +434,7 @@ fun NowPlayingFullSheet(
         animationSpec = tween(260),
         label = "clearViewChrome"
     )
+    val effectiveChromeAlpha = chromeAlpha * (1f - EaseOutCubic.transform((spaceProgress.value / 0.68f).coerceIn(0f, 1f)))
 
     Box(
         modifier = Modifier
@@ -740,7 +763,7 @@ fun NowPlayingFullSheet(
                     .fillMaxWidth()
                     .height(56.dp)
                     .padding(horizontal = 16.dp)
-                    .alpha(chromeAlpha)
+                    .alpha(effectiveChromeAlpha)
             ) {
                 Box(modifier = Modifier.align(Alignment.CenterStart)) {
                     PlayerHeaderCircleButton(
@@ -813,7 +836,7 @@ fun NowPlayingFullSheet(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
-                        .alpha(chromeAlpha),
+                        .alpha(effectiveChromeAlpha),
                     contentAlignment = if (isFullscreenCover) Alignment.BottomCenter else Alignment.Center
                 ) {
                     val leftStageContent: @Composable (Modifier) -> Unit = { stageModifier ->
@@ -968,6 +991,9 @@ fun NowPlayingFullSheet(
                                                                 .fillMaxHeight()
                                                                 .aspectRatio(1f)
                                                                 .widthIn(max = 344.dp)
+                                                                .onGloballyPositioned { coords ->
+                                                                    if (isActivePage) spaceCoverRect = coords.boundsInRoot()
+                                                                }
                                                                 .graphicsLayer {
                                                                     scaleX = depthScale
                                                                     scaleY = depthScale
@@ -1261,8 +1287,11 @@ fun NowPlayingFullSheet(
                                                 state = state,
                                                 controller = controller
                                             )
-                                            RightStageMode.INFO -> TrackInfoStagePanel(track = track, state = state)
-                                            RightStageMode.SHARE -> ShareStudioStagePanel(track = track, state = state)
+                                            RightStageMode.INFO -> TrackInfoStagePanel(
+                                                track = track,
+                                                onOpenSignalPath = { openPanel(RightStageMode.SIGNAL) }
+                                            )
+                                            RightStageMode.SHARE -> ShareStudioStagePanel(track = track, state = state, controller = controller)
                                         }
                                     }
                                 }
@@ -1330,7 +1359,7 @@ fun NowPlayingFullSheet(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 10.dp)
-                    .alpha(chromeAlpha)
+                    .alpha(effectiveChromeAlpha)
             ) {
                 val chipWidth = ((maxWidth - 24.dp) / 4f).coerceAtLeast(68.dp)
                 Row(
@@ -1354,7 +1383,7 @@ fun NowPlayingFullSheet(
                         modifier = Modifier.width(chipWidth),
                         onClick = { openPanel(RightStageMode.LYRICS) }
                     )
-                    if (hasSyncedLyrics) {
+                    if (hasSyncedLyrics || state.lyricsLoading) {
                         FooterPillChip(
                             icon = Icons.Default.OpenInFull,
                             label = "Space",
@@ -1363,6 +1392,9 @@ fun NowPlayingFullSheet(
                             onClick = {
                                 closeVideoStage()
                                 spaceModeOpen = true
+                                if (state.lyricsDocument == null && track != null) {
+                                    controller.loadLyricsForTrack(track)
+                                }
                             }
                         )
                     }
@@ -1418,20 +1450,84 @@ fun NowPlayingFullSheet(
             }
         }
 
-        // Smooth Space Mode Overlay transition (620ms-style bloom/scale/fade matching Flutter)
-        AnimatedVisibility(
-            visible = spaceModeOpen && hasSyncedLyrics && track != null,
-            enter = fadeIn(tween(420, easing = LokalSpringEasing)) +
-                scaleIn(tween(520, easing = LokalSpringEasing), initialScale = 0.92f),
-            exit = fadeOut(tween(320, easing = LokalSpringEasing)) +
-                scaleOut(tween(380, easing = LokalSpringEasing), targetScale = 0.95f),
-            modifier = Modifier.fillMaxSize()
-        ) {
-            SpaceModeOverlay(
-                state = state,
-                controller = controller,
-                onExit = { spaceModeOpen = false }
-            )
+        // Flutter 1:1 SpaceCoverBloomReveal transition (620ms enter / 500ms exit)
+        // Outward bloom cutout + expanding 1.5dp white specular glint + delayed subtitle reveal
+        val sp = spaceProgress.value
+        if ((sp > 0.001f || spaceModeOpen) && track != null) {
+            val bloomT = EaseInOutCubic.transform(sp.coerceIn(0f, 1f))
+            val subtitleAlpha = EaseInOutCubic.transform(((sp - 0.44f) / 0.41f).coerceIn(0f, 1f))
+            val coverCornerPx = with(androidx.compose.ui.platform.LocalDensity.current) {
+                (if (isFullscreenCover) 0.dp else LokalRadius.Lg).toPx()
+            }
+            Box(modifier = Modifier.fillMaxSize()) {
+                // Outward expanding Space canvas clipped to interpolated bloom RRect
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            alpha = (sp / 0.25f).coerceIn(0f, 1f)
+                            clip = true
+                            shape = object : androidx.compose.ui.graphics.Shape {
+                                override fun createOutline(
+                                    size: androidx.compose.ui.geometry.Size,
+                                    layoutDirection: androidx.compose.ui.unit.LayoutDirection,
+                                    density: androidx.compose.ui.unit.Density
+                                ): androidx.compose.ui.graphics.Outline {
+                                    val src = if (spaceCoverRect != Rect.Zero && !isFullscreenCover) {
+                                        spaceCoverRect.inflate(4f)
+                                    } else {
+                                        Rect(0f, 0f, size.width, size.height * 0.62f)
+                                    }
+                                    val dst = Rect(-size.width * 0.04f, -size.height * 0.04f, size.width * 1.04f, size.height * 1.04f)
+                                    val cur = Rect(
+                                        left = src.left + (dst.left - src.left) * bloomT,
+                                        top = src.top + (dst.top - src.top) * bloomT,
+                                        right = src.right + (dst.right - src.right) * bloomT,
+                                        bottom = src.bottom + (dst.bottom - src.bottom) * bloomT
+                                    )
+                                    val cr = coverCornerPx * (1f - bloomT)
+                                    return androidx.compose.ui.graphics.Outline.Rounded(
+                                        androidx.compose.ui.geometry.RoundRect(cur, CornerRadius(cr, cr))
+                                    )
+                                }
+                            }
+                        }
+                ) {
+                    SpaceModeOverlay(
+                        state = state,
+                        controller = controller,
+                        contentAlpha = subtitleAlpha,
+                        onExit = { spaceModeOpen = false }
+                    )
+                }
+
+                // Expanding 1.5dp white specular glint stroke (p in 0.005..0.75)
+                if (sp in 0.005f..0.75f) {
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        val src = if (spaceCoverRect != Rect.Zero && !isFullscreenCover) {
+                            spaceCoverRect.inflate(4f)
+                        } else {
+                            Rect(0f, 0f, size.width, size.height * 0.62f)
+                        }
+                        val dst = Rect(-size.width * 0.04f, -size.height * 0.04f, size.width * 1.04f, size.height * 1.04f)
+                        val cur = Rect(
+                            left = src.left + (dst.left - src.left) * bloomT,
+                            top = src.top + (dst.top - src.top) * bloomT,
+                            right = src.right + (dst.right - src.right) * bloomT,
+                            bottom = src.bottom + (dst.bottom - src.bottom) * bloomT
+                        )
+                        val cr = coverCornerPx * (1f - bloomT)
+                        val glintAlpha = (0.095f * sin(PI * (sp / 0.75))).toFloat().coerceIn(0f, 0.14f)
+                        drawRoundRect(
+                            color = Color.White.copy(alpha = glintAlpha),
+                            topLeft = Offset(cur.left, cur.top),
+                            size = androidx.compose.ui.geometry.Size(cur.width, cur.height),
+                            cornerRadius = CornerRadius(cr, cr),
+                            style = Stroke(width = 1.5.dp.toPx())
+                        )
+                    }
+                }
+            }
         }
     }
 
@@ -1498,6 +1594,10 @@ fun NowPlayingFullSheet(
                             context.startActivity(Intent.createChooser(sendIntent, "Share song"))
                         } catch (_: Throwable) {}
                     }
+                }
+                MoreMenuItem(Icons.Default.Info, "Song info") {
+                    moreMenuOpen = false
+                    openPanel(RightStageMode.INFO)
                 }
                 MoreMenuItem(Icons.Default.Style, "Share as card") {
                     moreMenuOpen = false
@@ -2670,6 +2770,7 @@ private fun VideoStageBox(
 private fun SpaceModeOverlay(
     state: LokalUiState,
     controller: PlayerController,
+    contentAlpha: Float = 1f,
     onExit: () -> Unit
 ) {
     val track = state.currentTrack ?: return
@@ -2944,7 +3045,8 @@ private fun SpaceModeOverlay(
                 Box(
                     modifier = Modifier
                         .weight(1f)
-                        .fillMaxWidth(),
+                        .fillMaxWidth()
+                        .graphicsLayer { alpha = contentAlpha },
                     contentAlignment = Alignment.Center
                 ) {
                     Column(
@@ -4422,108 +4524,25 @@ private fun SleepAndSpeedStagePanel(
 }
 
 @Composable
-private fun TrackInfoStagePanel(track: Track, state: LokalUiState) {
-    Column(
-        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(4.dp)
-    ) {
-        Text("Song Metadata & Audio File", fontFamily = CalSansFontFamily, fontSize = LokalType.TitleLarge, color = Color.White)
-        Text("Verified tag & decoder record for this recording", fontSize = LokalType.Small, color = Color.White.copy(alpha = 0.60f))
-        Spacer(Modifier.height(6.dp))
-        HorizontalDivider(color = Color.White.copy(alpha = 0.12f))
-
-        val rows = listOf(
-            "Title" to track.title,
-            "Artist" to track.artist,
-            "Album" to if (track.year > 0) "${track.album} (${track.year})" else track.album,
-            "Genre" to track.genre.ifBlank { "—" },
-            "Format & Spec" to "${formatTrackSpec(track)} · ${track.qualityTier}",
-            "Dolby Atmos" to if (track.hasAtmos) "Verified Atmos stream (E-AC-3 JOC / AC-4)" else "Stereo",
-            "Folder" to track.folderPath.ifBlank { "Device Storage" },
-            "Local Plays" to track.playCount.toString()
-        )
-        rows.forEach { (k, v) ->
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(k, fontSize = LokalType.Body, color = Color.White.copy(alpha = 0.56f))
-                Text(v, fontSize = LokalType.Body, fontWeight = FontWeight.Medium, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 16.dp))
-            }
-            HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
-        }
-    }
+private fun TrackInfoStagePanel(track: Track, onOpenSignalPath: () -> Unit) {
+    SongInfoDetailsContent(
+        track = track,
+        onLightText = true,
+        onOpenSignalPath = onOpenSignalPath
+    )
 }
 
 @Composable
-private fun ShareStudioStagePanel(track: Track, state: LokalUiState) {
-    val context = LocalContext.current
-    val palette = LocalLokalPalette.current
+private fun ShareStudioStagePanel(track: Track, state: LokalUiState, controller: PlayerController) {
+    val clock by controller.clockState.collectAsStateWithLifecycle()
     val lines = state.lyricsDocument?.lines.orEmpty()
-    var quoteIdx by remember(track.id) { mutableIntStateOf(0) }
-    var copied by remember { mutableStateOf(false) }
-    val quoteText = lines.getOrNull(quoteIdx)?.text ?: "${track.title} — ${track.album}"
-
-    Column(
-        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(LokalRadius.Xl))
-                .background(Brush.linearGradient(listOf(Color.White.copy(alpha = 0.12f), Color.Black.copy(alpha = 0.45f))))
-                .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(LokalRadius.Xl))
-                .padding(18.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                TrackArtwork(artworkUri = track.artworkUri, size = 50.dp, cornerRadius = LokalRadius.Sm, seed = track.album)
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(track.title, fontFamily = CalSansFontFamily, fontSize = LokalType.Title, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(track.artist, fontSize = LokalType.Body, color = Color.White.copy(alpha = 0.70f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-            }
-            Text("“$quoteText”", fontFamily = CalSansFontFamily, fontSize = LokalType.Heading, lineHeight = 27.sp, color = Color.White)
-            HorizontalDivider(color = Color.White.copy(alpha = 0.12f))
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text("LOKAL STUDIO", fontFamily = DMMonoFontFamily, fontSize = LokalType.Caption, color = Color.White.copy(alpha = 0.55f))
-                Text(formatTrackSpec(track), fontFamily = DMMonoFontFamily, fontSize = LokalType.Caption, color = Color.White.copy(alpha = 0.55f))
-            }
-        }
-
-        if (lines.size > 1) {
-            Row(
-                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                lines.take(5).forEachIndexed { idx, line ->
-                    val active = idx == quoteIdx
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(50))
-                            .background(if (active) palette.accent else Color.White.copy(alpha = 0.12f))
-                            .clickable { quoteIdx = idx }
-                            .padding(horizontal = 12.dp, vertical = 6.dp)
-                    ) {
-                        Text(line.text.take(26), fontSize = LokalType.Small, color = if (active) palette.onAccent else Color.White, maxLines = 1)
-                    }
-                }
-            }
-        }
-
-        Button(
-            onClick = {
-                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                cm?.setPrimaryClip(ClipData.newPlainText("Lokal Share Quote", "“$quoteText” — ${track.title} by ${track.artist} (via Lokal)"))
-                copied = true
-            },
-            colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.onAccent),
-            shape = RoundedCornerShape(50)
-        ) {
-            Text(if (copied) "Copied Quote" else "Copy Share Card Quote", fontWeight = FontWeight.SemiBold)
-        }
-    }
+    val activeIdx = clock.activeLyricLineIndex ?: 0
+    ShareCardStudioContent(
+        track = track,
+        lines = lines,
+        initialActiveIndex = activeIdx,
+        onLightText = true
+    )
 }
 
 @Composable

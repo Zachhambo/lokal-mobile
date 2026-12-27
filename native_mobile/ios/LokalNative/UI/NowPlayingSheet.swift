@@ -860,13 +860,16 @@ struct NowPlayingSheet: View {
                 .padding(.top, 44)
                 .padding(.bottom, 14)
 
-            if spaceModeOpen && app.hasSyncedLyrics, let track = track {
+            if spaceModeOpen, let track = track {
                 spaceModeOverlay(track: track, accent: accent)
-                    .transition(.opacity.combined(with: .scale(scale: 0.94)))
+                    .transition(.asymmetric(
+                        insertion: .opacity.combined(with: .scale(scale: 1.02)).animation(.timingCurve(0.42, 0, 0.58, 1, duration: 0.62)),
+                        removal: .opacity.combined(with: .scale(scale: 0.98)).animation(.timingCurve(0.42, 0, 0.58, 1, duration: 0.50))
+                    ))
                     .zIndex(5)
             }
         }
-        .animation(reduceMotion ? nil : .spring(response: 0.48, dampingFraction: 0.88), value: spaceModeOpen)
+        .animation(reduceMotion ? nil : (spaceModeOpen ? .timingCurve(0.42, 0, 0.58, 1, duration: 0.62) : .timingCurve(0.42, 0, 0.58, 1, duration: 0.50)), value: spaceModeOpen)
         .simultaneousGesture(
             DragGesture(minimumDistance: 16)
                 .onChanged { value in
