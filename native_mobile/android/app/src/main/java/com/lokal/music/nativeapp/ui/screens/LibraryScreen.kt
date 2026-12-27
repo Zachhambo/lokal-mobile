@@ -13,6 +13,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
@@ -112,6 +113,37 @@ fun LibraryScreen(
     val palette = LocalLokalPalette.current
     val context = androidx.compose.ui.platform.LocalContext.current
     val scope = rememberCoroutineScope()
+    val m3uLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val displayName = runCatching {
+                    context.contentResolver.query(
+                        uri,
+                        arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),
+                        null, null, null
+                    )?.use { c ->
+                        if (c.moveToFirst()) c.getString(0) else null
+                    }
+                }.getOrNull()?.substringBeforeLast('.') ?: "Imported Playlist"
+                val text = runCatching {
+                    context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                }.getOrNull().orEmpty()
+                if (text.isBlank()) {
+                    Toast.makeText(context, "Selected playlist file is empty.", Toast.LENGTH_SHORT).show()
+                } else {
+                    val (matched, total) = controller.importM3uPlaylist(displayName, text)
+                    val msg = if (matched > 0) {
+                        "Imported \"$displayName\" ($matched / $total songs matched)"
+                    } else {
+                        "No matching local songs found in $total entries."
+                    }
+                    Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
     var section by remember { mutableStateOf(LibrarySectionTab.ALBUMS) }
     var albumViewCoverFlow by remember { mutableStateOf(false) }
     var qualityFilter by remember { mutableStateOf(QualityFilter.ALL) }
@@ -161,29 +193,29 @@ fun LibraryScreen(
     // Merge local albums + saved online albums (Issue #688: group by normalized album + primary artist / folder so features don't split albums!)
     val localAlbums = remember(state.tracks, state.librarySortOrder) {
         val buckets = LinkedHashMap<String, MutableList<Track>>()
+        val bucketArtistCounts = HashMap<String, HashMap<String, Int>>()
         val albumFolderToKey = HashMap<String, String>()
         state.tracks.forEach { t ->
             val albTitle = t.album.ifBlank { "Unknown Album" }
             val normAlb = albTitle.trim().lowercase()
-            val primaryArt = splitArtistCredits(t.artist).firstOrNull()?.trim()?.lowercase()
-                ?: t.artist.ifBlank { "Unknown Artist" }.trim().lowercase()
+            val primaryDisplay = splitArtistCredits(t.artist).firstOrNull()?.takeIf { it.isNotBlank() }
+                ?: t.artist.ifBlank { "Unknown Artist" }
+            val primaryArt = primaryDisplay.trim().lowercase()
             val normFolder = t.folderPath.replace('\\', '/').trimEnd('/').lowercase()
             val folderKey = if (normFolder.isNotBlank() && normFolder != "music") "$normAlb||$normFolder" else null
             val existingKey = folderKey?.let { albumFolderToKey[it] }
             val key = existingKey ?: "$normAlb||$primaryArt"
             if (folderKey != null) albumFolderToKey.putIfAbsent(folderKey, key)
             buckets.getOrPut(key) { mutableListOf() }.add(t)
+            val counts = bucketArtistCounts.getOrPut(key) { HashMap() }
+            counts[primaryDisplay] = (counts[primaryDisplay] ?: 0) + 1
         }
         val list = buckets.entries.map { (key, trs) ->
             val first = trs.first()
-            val displayArtist = trs
-                .mapNotNull { splitArtistCredits(it.artist).firstOrNull()?.takeIf { n -> n.isNotBlank() } }
-                .groupingBy { it }
-                .eachCount()
-                .maxByOrNull { it.value }?.key
+            val displayArtist = bucketArtistCounts[key]?.maxByOrNull { it.value }?.key
                 ?: first.artist.ifBlank { "Unknown Artist" }
             CoverFlowAlbum(
-                key = key,
+                key = "local_$key",
                 album = first.album.ifBlank { "Unknown Album" },
                 artist = displayArtist,
                 year = trs.map { it.year }.filter { it > 0 }.maxOrNull() ?: first.year,
@@ -619,7 +651,7 @@ fun LibraryScreen(
                                         )
                                     }
                                 }
-                                items(filteredSavedAlbums, key = { "saved_${it.id}_${it.title}" }) { saved ->
+                                itemsIndexed(filteredSavedAlbums, key = { idx, saved -> "saved_${idx}_${saved.id}_${saved.title}" }) { _, saved ->
                                     Column(
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -1194,37 +1226,6 @@ fun LibraryScreen(
                 // PLAYLISTS (opens FULL-SCREEN Playlist view — no modal popup!)
                 LibrarySectionTab.PLAYLISTS -> {
                     val likedTracks = remember(state.tracks) { state.tracks.filter { it.liked } }
-                    val m3uLauncher = rememberLauncherForActivityResult(
-                        contract = ActivityResultContracts.OpenDocument()
-                    ) { uri ->
-                        if (uri != null) {
-                            scope.launch {
-                                val displayName = runCatching {
-                                    context.contentResolver.query(
-                                        uri,
-                                        arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),
-                                        null, null, null
-                                    )?.use { c ->
-                                        if (c.moveToFirst()) c.getString(0) else null
-                                    }
-                                }.getOrNull()?.substringBeforeLast('.') ?: "Imported Playlist"
-                                val text = runCatching {
-                                    context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
-                                }.getOrNull().orEmpty()
-                                if (text.isBlank()) {
-                                    Toast.makeText(context, "Selected playlist file is empty.", Toast.LENGTH_SHORT).show()
-                                } else {
-                                    val (matched, total) = controller.importM3uPlaylist(displayName, text)
-                                    val msg = if (matched > 0) {
-                                        "Imported \"$displayName\" ($matched / $total songs matched)"
-                                    } else {
-                                        "No matching local songs found in $total entries."
-                                    }
-                                    Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
-                                }
-                            }
-                        }
-                    }
                     LazyColumn(
                         contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 12.dp, bottom = 175.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)

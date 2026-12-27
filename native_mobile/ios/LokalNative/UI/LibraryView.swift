@@ -90,25 +90,25 @@ struct LibraryView: View {
     private var mergedAlbums: [LibraryAlbumItem] {
         var map: [String: LibraryAlbumItem] = [:]
         var buckets: [String: [Track]] = [:]
+        var bucketArtistCounts: [String: [String: Int]] = [:]
         var folderToKey: [String: String] = [:]
         for t in app.filteredTracks {
             let albTitle = t.album.isEmpty ? "Unknown Album" : t.album
             let normAlb = norm(albTitle)
-            let primaryArtist = splitArtistCredits(t.artist).first.map(norm) ?? norm(t.artist.isEmpty ? "Unknown Artist" : t.artist)
+            let primaryDisplay = splitArtistCredits(t.artist).first.flatMap { $0.isEmpty ? nil : $0 }
+                ?? (t.artist.isEmpty ? "Unknown Artist" : t.artist)
+            let primaryArtist = norm(primaryDisplay)
             let normFolder = normalizeFolder(t.folderPath).lowercased()
             let folderKey: String? = (!normFolder.isEmpty && normFolder != "music") ? "\(normAlb)||\(normFolder)" : nil
             let key = folderKey.flatMap { folderToKey[$0] } ?? "\(normAlb)||\(primaryArtist)"
             if let fk = folderKey, folderToKey[fk] == nil { folderToKey[fk] = key }
             buckets[key, default: []].append(t)
+            bucketArtistCounts[key, default: [:]][primaryDisplay, default: 0] += 1
         }
         for (key, tracks) in buckets {
             let title = tracks.first?.album.isEmpty == false ? tracks[0].album : "Unknown Album"
-            var counts: [String: Int] = [:]
-            for tr in tracks {
-                let p = splitArtistCredits(tr.artist).first ?? tr.artist
-                if !p.isEmpty { counts[p, default: 0] += 1 }
-            }
-            let artist = counts.max(by: { $0.value < $1.value })?.key ?? (tracks.first?.artist.isEmpty == false ? tracks[0].artist : "Unknown Artist")
+            let artist = bucketArtistCounts[key]?.max(by: { $0.value < $1.value })?.key
+                ?? (tracks.first?.artist.isEmpty == false ? tracks[0].artist : "Unknown Artist")
             let year = tracks.map(\.year).filter { $0 > 0 }.max() ?? 0
             let art = tracks.first(where: { $0.artworkUri != nil })?.artworkUri
             map[key] = LibraryAlbumItem(

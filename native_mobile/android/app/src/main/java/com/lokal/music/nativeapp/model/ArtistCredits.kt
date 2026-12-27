@@ -1,5 +1,7 @@
 package com.lokal.music.nativeapp.model
 
+import java.util.concurrent.ConcurrentHashMap
+
 private val KEPT_ARTISTS = listOf(
     "crosby, stills, nash & young",
     "crosby, stills & nash",
@@ -12,6 +14,15 @@ private val KEPT_ARTISTS = listOf(
     "pe & ne",
     "ac/dc"
 )
+
+private val KEPT_ARTIST_PATTERNS: List<Pair<String, Regex>> = KEPT_ARTISTS
+    .sortedByDescending { it.length }
+    .map { name ->
+        name to Regex("(?<![\\p{L}\\p{N}])${Regex.escape(name)}(?![\\p{L}\\p{N}])", RegexOption.IGNORE_CASE)
+    }
+
+private const val MAX_SPLIT_CACHE_SIZE = 4096
+private val SPLIT_CACHE = ConcurrentHashMap<String, List<String>>()
 
 private val VERSION_KINDS = listOf(
     "drum and bass", "drum & bass", "bass boosted", "drum n bass", "future bass",
@@ -69,55 +80,89 @@ private fun splitUnlessTiny(input: String, regex: Regex): List<String> {
  */
 fun splitArtistCredits(raw: String?, keepNames: Collection<String> = emptyList()): List<String> {
     if (raw.isNullOrBlank()) return emptyList()
-    var work = raw.trim()
-    val restored = mutableListOf<String>()
-
-    val protected = (KEPT_ARTISTS + keepNames.map { it.trim().lowercase() })
-        .filter { it.isNotEmpty() }
-        .distinct()
-        .sortedByDescending { it.length }
-
-    for (name in protected) {
-        val pat = Regex("(?<![\\p{L}\\p{N}])${Regex.escape(name)}(?![\\p{L}\\p{N}])", RegexOption.IGNORE_CASE)
-        if (pat.containsMatchIn(work)) {
-            work = pat.replace(work) { m ->
-                val idx = restored.size
-                restored.add(m.value)
-                "\uE000$idx\uE001"
-            }
-        }
+    val trimmed = raw.trim()
+    if (keepNames.isEmpty()) {
+        SPLIT_CACHE[trimmed]?.let { return it }
     }
 
-    val featured = mutableListOf<String>()
-    val main = BRACKET_REGEX.replace(work) { m ->
-        val inner = m.groupValues[2].trim()
-        val roleNames = ROLE_BEFORE_REGEX.matchEntire(inner)?.groupValues?.get(1)?.trim()
-            ?: ROLE_AFTER_REGEX.matchEntire(inner)?.groupValues?.get(1)?.trim()
-        if (roleNames != null && roleNames.isNotEmpty() && !NOT_AN_ARTIST_REGEX.matches(roleNames) && !KIND_LIST_REGEX.matches(roleNames)) {
-            featured.add(roleNames)
-            " "
-        } else if (NOT_A_CREDIT_REGEX.matches(inner)) {
-            " "
-        } else {
-            m.value
-        }
-    }
+    val parsed = runCatching {
+        var work = trimmed
+        val workLower = work.lowercase()
+        val restored = mutableListOf<String>()
 
-    val seeds = main.split(BARE_ROLES_REGEX) + featured
-    val result = LinkedHashSet<String>()
-    for (seed in seeds) {
-        for (p1 in splitUnlessTiny(seed, LIST_SEP_REGEX)) {
-            for (p2 in p1.split(SMART_COMMA_REGEX)) {
-                for (p3 in splitUnlessTiny(p2, JOINER_REGEX)) {
-                    var restoredName = p3
-                    restored.forEachIndexed { idx, orig ->
-                        restoredName = restoredName.replace("\uE000$idx\uE001", orig)
-                    }
-                    val clean = restoredName.trim()
-                    if (clean.isNotEmpty()) result.add(clean)
+        for ((name, pat) in KEPT_ARTIST_PATTERNS) {
+            if (!workLower.contains(name)) continue
+            if (pat.containsMatchIn(work)) {
+                work = pat.replace(work) { m ->
+                    val idx = restored.size
+                    restored.add(m.value)
+                    "\uE000$idx\uE001"
                 }
             }
         }
+
+        if (keepNames.isNotEmpty()) {
+            val extra = keepNames
+                .map { it.trim().lowercase() }
+                .filter { it.isNotEmpty() && !KEPT_ARTISTS.contains(it) }
+                .distinct()
+                .sortedByDescending { it.length }
+            for (name in extra) {
+                if (!workLower.contains(name)) continue
+                val pat = Regex("(?<![\\p{L}\\p{N}])${Regex.escape(name)}(?![\\p{L}\\p{N}])", RegexOption.IGNORE_CASE)
+                if (pat.containsMatchIn(work)) {
+                    work = pat.replace(work) { m ->
+                        val idx = restored.size
+                        restored.add(m.value)
+                        "\uE000$idx\uE001"
+                    }
+                }
+            }
+        }
+
+        val featured = mutableListOf<String>()
+        val main = if (work.indexOf('(') >= 0 || work.indexOf('[') >= 0) {
+            BRACKET_REGEX.replace(work) { m ->
+                val inner = m.groupValues[2].trim()
+                val roleNames = ROLE_BEFORE_REGEX.matchEntire(inner)?.groupValues?.get(1)?.trim()
+                    ?: ROLE_AFTER_REGEX.matchEntire(inner)?.groupValues?.get(1)?.trim()
+                if (roleNames != null && roleNames.isNotEmpty() && !NOT_AN_ARTIST_REGEX.matches(roleNames) && !KIND_LIST_REGEX.matches(roleNames)) {
+                    featured.add(roleNames)
+                    " "
+                } else if (NOT_A_CREDIT_REGEX.matches(inner)) {
+                    " "
+                } else {
+                    m.value
+                }
+            }
+        } else {
+            work
+        }
+
+        val seeds = main.split(BARE_ROLES_REGEX) + featured
+        val result = LinkedHashSet<String>()
+        for (seed in seeds) {
+            for (p1 in splitUnlessTiny(seed, LIST_SEP_REGEX)) {
+                for (p2 in p1.split(SMART_COMMA_REGEX)) {
+                    for (p3 in splitUnlessTiny(p2, JOINER_REGEX)) {
+                        var restoredName = p3
+                        restored.forEachIndexed { idx, orig ->
+                            restoredName = restoredName.replace("\uE000$idx\uE001", orig)
+                        }
+                        val clean = restoredName.trim()
+                        if (clean.isNotEmpty()) result.add(clean)
+                    }
+                }
+            }
+        }
+        result.toList()
+    }.getOrElse { listOf(trimmed) }
+
+    if (keepNames.isEmpty()) {
+        if (SPLIT_CACHE.size >= MAX_SPLIT_CACHE_SIZE) {
+            SPLIT_CACHE.clear()
+        }
+        SPLIT_CACHE[trimmed] = parsed
     }
-    return result.toList()
+    return parsed
 }
