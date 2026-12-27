@@ -1064,6 +1064,71 @@ fn ytm_browse(
         .map_err(|e| format!("Invalid YouTube Music JSON: {e}"))
 }
 
+/// Strictly extracts tracks belonging to a YouTube Music playlist shelf
+/// (`musicPlaylistShelfRenderer`, `musicPlaylistShelfContinuation`,
+/// `appendContinuationItemsAction`, `reloadContinuationItemsCommand`).
+/// Explicitly skips `musicShelfRenderer` ("Suggestions" / recommended songs)
+/// and `musicCarouselShelfRenderer` ("Related") so recommended tracks never leak in.
+fn parse_ytm_playlist_tracks_strict(root: &Value) -> Vec<DiscoveryTrack> {
+    fn collect_direct_items(arr: &[Value], seen: &mut HashSet<String>, out: &mut Vec<DiscoveryTrack>) {
+        for item in arr {
+            if let Some(t) = parse_ytm_track_node(item) {
+                if seen.insert(t.id.clone()) {
+                    out.push(t);
+                }
+            }
+        }
+    }
+
+    fn walk(node: &Value, seen: &mut HashSet<String>, out: &mut Vec<DiscoveryTrack>) {
+        match node {
+            Value::Object(map) => {
+                // Skip non-playlist recommendation shelves completely.
+                if map.contains_key("musicShelfRenderer")
+                    || map.contains_key("musicShelfContinuation")
+                    || map.contains_key("musicCarouselShelfRenderer")
+                    || map.contains_key("musicCarouselShelfContinuation")
+                {
+                    return;
+                }
+                for key in ["musicPlaylistShelfRenderer", "musicPlaylistShelfContinuation"] {
+                    if let Some(shelf) = map.get(key) {
+                        if let Some(contents) = shelf.get("contents").and_then(|v| v.as_array()) {
+                            collect_direct_items(contents, seen, out);
+                        }
+                        if let Some(items) = shelf.get("continuationItems").and_then(|v| v.as_array()) {
+                            collect_direct_items(items, seen, out);
+                        }
+                        return;
+                    }
+                }
+                for key in ["appendContinuationItemsAction", "reloadContinuationItemsCommand"] {
+                    if let Some(action) = map.get(key) {
+                        if let Some(items) = action.get("continuationItems").and_then(|v| v.as_array()) {
+                            collect_direct_items(items, seen, out);
+                        }
+                        return;
+                    }
+                }
+                for v in map.values() {
+                    walk(v, seen, out);
+                }
+            }
+            Value::Array(arr) => {
+                for v in arr {
+                    walk(v, seen, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    walk(root, &mut seen, &mut out);
+    out
+}
+
 fn fetch_ytm(db: &LibraryDb) -> DiscoveryFeed {
     let cookies_raw = db.get_setting("ytm_cookies_json").ok().flatten().unwrap_or_default();
     let username = db.get_setting("ytm_username").ok().flatten().unwrap_or_else(|| "YouTube Music".to_string());
@@ -1099,7 +1164,10 @@ fn fetch_ytm(db: &LibraryDb) -> DiscoveryFeed {
     let mut liked_shelves = Vec::new();
     let mut liked_tracks = Vec::new();
     if let Ok(liked) = liked_res {
-        walk_ytm_shelves(&liked, &mut liked_shelves, &mut liked_tracks);
+        liked_tracks = parse_ytm_playlist_tracks_strict(&liked);
+        if liked_tracks.is_empty() {
+            walk_ytm_shelves(&liked, &mut liked_shelves, &mut liked_tracks);
+        }
     }
     if !liked_tracks.is_empty() {
         let cover = liked_tracks.iter().find_map(|t| t.artwork_url.clone());
@@ -1585,5 +1653,81 @@ fn fetch_spotify(
         artists: Vec::new(),
         albums: Vec::new(),
         error: err,
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ytm_row(vid: &str, title: &str, artist: &str) -> Value {
+        json!({
+            "musicResponsiveListItemRenderer": {
+                "playlistItemData": { "videoId": vid },
+                "flexColumns": [
+                    { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": title }] } } },
+                    { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": artist }] } } }
+                ]
+            }
+        })
+    }
+
+    #[test]
+    fn ytm_playlist_parser_excludes_suggestions_and_related_shelves() {
+        let payload = json!({
+            "contents": {
+                "twoColumnBrowseResultsRenderer": {
+                    "secondaryContents": {
+                        "sectionListRenderer": {
+                            "contents": [
+                                {
+                                    "musicPlaylistShelfRenderer": {
+                                        "contents": [
+                                            ytm_row("aaaaaaaaaaa", "Real Track 1", "Artist A"),
+                                            ytm_row("bbbbbbbbbbb", "Real Track 2", "Artist B")
+                                        ]
+                                    }
+                                },
+                                {
+                                    "musicShelfRenderer": {
+                                        "title": { "runs": [{ "text": "Suggestions" }] },
+                                        "contents": [
+                                            ytm_row("ccccccccccc", "Recommended 1", "Random Artist")
+                                        ]
+                                    }
+                                },
+                                {
+                                    "musicCarouselShelfRenderer": {
+                                        "header": {
+                                            "musicCarouselShelfBasicHeaderRenderer": {
+                                                "title": { "runs": [{ "text": "Related" }] }
+                                            }
+                                        },
+                                        "contents": [
+                                            ytm_row("ddddddddddd", "Related Track", "Other Artist")
+                                        ]
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                }
+            },
+            "onResponseReceivedActions": [
+                {
+                    "appendContinuationItemsAction": {
+                        "continuationItems": [
+                            ytm_row("eeeeeeeeeee", "Real Track 3 (Page 2)", "Artist C"),
+                            ytm_row("aaaaaaaaaaa", "Real Track 1", "Artist A")
+                        ]
+                    }
+                }
+            ]
+        });
+
+        let parsed = parse_ytm_playlist_tracks_strict(&payload);
+        let ids: Vec<&str> = parsed.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(ids, vec!["ytm:aaaaaaaaaaa", "ytm:bbbbbbbbbbb", "ytm:eeeeeeeeeee"]);
     }
 }

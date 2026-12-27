@@ -478,6 +478,74 @@ LokalDiscoveryTrack _track(
   duration: duration,
 );
 
+/// Strictly parses finite YouTube Music playlist shelf tracks (`musicPlaylistShelfRenderer`,
+/// `musicPlaylistShelfContinuation`, `appendContinuationItemsAction`, `reloadContinuationItemsCommand`),
+/// skipping `musicShelfRenderer` ("Suggestions") and `musicCarouselShelfRenderer` ("Related").
+List<LokalDiscoveryTrack> parseYoutubeMusicPlaylistTracks(
+  Object? root, {
+  int limit = 1000,
+}) {
+  final tracks = <LokalDiscoveryTrack>[];
+  final seen = <String>{};
+
+  void addDirectItems(Object? items) {
+    for (final item in _list(items)) {
+      if (tracks.length >= limit) return;
+      if (item is! Map) continue;
+      final row = item['musicResponsiveListItemRenderer'];
+      if (row is! Map) continue;
+      final track = _listItem(row);
+      if (track == null || track.title.isEmpty || track.videoId == null) continue;
+      if (seen.add(track.videoId!)) tracks.add(track);
+    }
+  }
+
+  void walk(Object? node) {
+    if (tracks.length >= limit || node == null) return;
+    if (node is List) {
+      for (final item in node) {
+        walk(item);
+      }
+      return;
+    }
+    if (node is! Map) return;
+    // Explicitly skip recommendation / related shelves.
+    if (node.containsKey('musicShelfRenderer') ||
+        node.containsKey('musicShelfContinuation') ||
+        node.containsKey('musicCarouselShelfRenderer') ||
+        node.containsKey('musicCarouselShelfContinuation')) {
+      return;
+    }
+    for (final key in const [
+      'musicPlaylistShelfRenderer',
+      'musicPlaylistShelfContinuation',
+    ]) {
+      final shelf = node[key];
+      if (shelf is Map) {
+        addDirectItems(shelf['contents']);
+        addDirectItems(shelf['continuationItems']);
+        return;
+      }
+    }
+    for (final key in const [
+      'appendContinuationItemsAction',
+      'reloadContinuationItemsCommand',
+    ]) {
+      final action = node[key];
+      if (action is Map) {
+        addDirectItems(action['continuationItems']);
+        return;
+      }
+    }
+    for (final value in node.values) {
+      walk(value);
+    }
+  }
+
+  walk(root);
+  return tracks;
+}
+
 /// Parses songs from account shelves and playlist pages, preserving order.
 List<LokalDiscoveryTrack> parseYoutubeMusicTracks(
   Object? root, {
@@ -1405,10 +1473,11 @@ class YoutubeMusicAccount {
     }
     final first = await browse('VL$id');
     final pages = await _pages(
-      'VL$id', first, types: {
-        ..._mixContinuationTypes,
+      'VL$id', first, types: const {
         'musicPlaylistShelfRenderer',
         'musicPlaylistShelfContinuation',
+        'appendContinuationItemsAction',
+        'reloadContinuationItemsCommand',
       },
       pageBudget: const Duration(seconds: 60), maxPages: 100,
     );
@@ -1418,7 +1487,7 @@ class YoutubeMusicAccount {
     final seen = <String>{};
     final tracks = <LokalDiscoveryTrack>[];
     for (final page in pages.pages) {
-      for (final track in parseYoutubeMusicTracks(page, limit: 1000)) {
+      for (final track in parseYoutubeMusicPlaylistTracks(page, limit: 1000)) {
         if (seen.add(track.videoId ?? track.key)) tracks.add(track);
       }
     }
@@ -1434,7 +1503,9 @@ class YoutubeMusicAccount {
             'tunerSettingValue': 'AUTOMIX_SETTING_NORMAL',
           })
         : await browse('VL' + id);
-    return parseYoutubeMusicTracks(root, limit: 500);
+    return id.startsWith('RD')
+        ? parseYoutubeMusicTracks(root, limit: 500)
+        : parseYoutubeMusicPlaylistTracks(root, limit: 500);
   }
 }
 
