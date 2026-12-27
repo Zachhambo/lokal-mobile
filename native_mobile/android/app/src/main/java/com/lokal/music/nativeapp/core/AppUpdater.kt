@@ -50,6 +50,8 @@ sealed class UpdateFlowState {
  * 4. Verifies SHA-256 digest before launching Android's package installer via FileProvider
  */
 object AppUpdater {
+    private const val DIRECT_META_URL = "https://github.com/lokal-music/mobile/releases/download/mobile/full-metadata.json"
+    private const val DIRECT_RELEASE_BASE = "https://github.com/lokal-music/mobile/releases/download/mobile"
     private const val LATEST_API = "https://api.github.com/repos/lokal-music/Mobile/releases/latest"
     private val ALLOWED_REPOS = setOf(
         "lokal-music/mobile",
@@ -74,14 +76,19 @@ object AppUpdater {
             parts[5] == filename
     }
 
-    private fun fetchJson(urlStr: String): JSONObject {
+    private fun fetchJson(urlStr: String, isGitHubApi: Boolean = false): JSONObject {
         val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
             connectTimeout = 12_000
             readTimeout = 12_000
+            useCaches = false
             instanceFollowRedirects = true
-            setRequestProperty("Accept", "application/vnd.github+json")
+            setRequestProperty("Cache-Control", "no-cache")
+            setRequestProperty("Pragma", "no-cache")
             setRequestProperty("User-Agent", "Lokal-Mobile/${BuildConfig.VERSION_NAME}")
-            setRequestProperty("X-GitHub-Api-Version", "2022-11-28")
+            if (isGitHubApi) {
+                setRequestProperty("Accept", "application/vnd.github+json")
+                setRequestProperty("X-GitHub-Api-Version", "2022-11-28")
+            }
         }
         return try {
             val code = conn.responseCode
@@ -95,7 +102,38 @@ object AppUpdater {
     suspend fun checkForUpdate(currentVersionCode: Int = BuildConfig.VERSION_CODE): Result<LokalUpdateRelease?> =
         withContext(Dispatchers.IO) {
             runCatching {
-                val rel = fetchJson(LATEST_API)
+                // Primary path: direct release asset download (zero GitHub REST API rate-limit risk on CGNAT/shared Wi-Fi).
+                val directMeta = runCatching { fetchJson(DIRECT_META_URL, isGitHubApi = false) }.getOrNull()
+                if (directMeta != null) {
+                    val remoteCode = directMeta.optInt("versionCode", 0)
+                    val remoteVer = directMeta.optString("version", "").trim()
+                    val sha256 = directMeta.optString("sha256", "").trim().lowercase()
+                    if (remoteCode <= currentVersionCode || remoteVer.isEmpty()) {
+                        return@runCatching null
+                    }
+                    if (!SHA256_REGEX.matches(sha256)) {
+                        error("Release checksum metadata is invalid")
+                    }
+                    val filename = "Lokal-$remoteVer-arm64.apk"
+                    val apkUrl = "$DIRECT_RELEASE_BASE/$filename"
+                    if (!isTrustedReleaseAssetUrl(apkUrl, "mobile", filename)) {
+                        error("Update asset URL rejected")
+                    }
+                    val notes = runCatching {
+                        fetchJson(LATEST_API, isGitHubApi = true).optString("body", "").trim()
+                    }.getOrDefault("")
+                    return@runCatching LokalUpdateRelease(
+                        version = remoteVer,
+                        versionCode = remoteCode,
+                        downloadUrl = apkUrl,
+                        sha256 = sha256,
+                        notes = notes,
+                        pageUrl = "https://github.com/lokal-music/mobile/releases/tag/mobile"
+                    )
+                }
+
+                // Fallback path: GitHub Releases REST API.
+                val rel = fetchJson(LATEST_API, isGitHubApi = true)
                 if (rel.optBoolean("draft", false)) return@runCatching null
                 val tag = rel.optString("tag_name").takeIf { it.isNotBlank() } ?: return@runCatching null
                 val assets = rel.optJSONArray("assets") ?: return@runCatching null
@@ -112,7 +150,7 @@ object AppUpdater {
                 }
 
                 val metaUrl = findAsset("full-metadata.json") ?: error("Update metadata missing from release")
-                val meta = fetchJson(metaUrl)
+                val meta = fetchJson(metaUrl, isGitHubApi = false)
                 val remoteCode = meta.optInt("versionCode", 0)
                 val remoteVer = meta.optString("version", "").trim()
                 val sha256 = meta.optString("sha256", "").trim().lowercase()

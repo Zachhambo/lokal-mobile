@@ -12,8 +12,8 @@ android {
         applicationId = "com.lokalkonnekt.konnekted2"
         minSdk = 26
         targetSdk = 35
-        versionCode = 220000014
-        versionName = "10.0.13"
+        versionCode = 220000015
+        versionName = "10.0.14"
 
         ndk {
             abiFilters += listOf("arm64-v8a")

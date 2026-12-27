@@ -195,11 +195,27 @@ private fun LokalNativeRoot(controller: PlayerController) {
     val updateScope = rememberCoroutineScope()
 
     LaunchedEffect(Unit) {
-        kotlinx.coroutines.delay(2500L)
-        AppUpdater.checkForUpdate().onSuccess { rel ->
+        kotlinx.coroutines.delay(1200L)
+        val first = AppUpdater.checkForUpdate()
+        val result = if (first.isSuccess) {
+            first
+        } else {
+            com.lokal.music.nativeapp.core.LokalDiagnostics.warn(
+                "Updater",
+                "Startup update check failed, retrying once: ${first.exceptionOrNull()?.message}"
+            )
+            kotlinx.coroutines.delay(4000L)
+            AppUpdater.checkForUpdate()
+        }
+        result.onSuccess { rel ->
             if (rel != null) {
                 startupUpdateState = UpdateFlowState.Available(rel)
             }
+        }.onFailure { err ->
+            com.lokal.music.nativeapp.core.LokalDiagnostics.warn(
+                "Updater",
+                "Startup update check failed after retry: ${err.message}"
+            )
         }
     }
 
