@@ -2,6 +2,7 @@ package com.lokal.music.nativeapp.morneye
 
 import android.content.Context
 import android.net.Uri
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -124,9 +125,20 @@ data class MorneyeResult(
     val atmosCodec: String? = null
 )
 
+/** Active verification request surfaced to `MainActivity` so auth popups work over any screen. */
+data class PendingMorneyeVerification(
+    val addon: MorneyeAddon,
+    val url: String,
+    private val result: CompletableDeferred<Boolean>
+) {
+    fun complete(verified: Boolean) {
+        result.complete(verified)
+    }
+}
+
 /**
  * Installs, manages repositories, configures, authenticates, searches, and downloads
- * Morneye add-on packages (.sflx / .morneye-ext / .spotiflac-ext).
+ * Mornye add-on packages (.sflx / .morneye-ext / .spotiflac-ext).
  */
 class MorneyePackages(private val context: Context) {
     private val root = File(context.filesDir, "morneye")
@@ -139,6 +151,10 @@ class MorneyePackages(private val context: Context) {
     private val sessions = HashMap<String, MorneyeSignedSession>()
     private val runtimeLock = Mutex()
     private val autoUpdateLock = Mutex()
+    private val verifyPromptLock = Mutex()
+
+    private val _pendingVerification = MutableStateFlow<PendingMorneyeVerification?>(null)
+    val pendingVerification: StateFlow<PendingMorneyeVerification?> = _pendingVerification.asStateFlow()
 
     private val _addons = MutableStateFlow<List<MorneyeAddon>>(emptyList())
     val addons: StateFlow<List<MorneyeAddon>> = _addons.asStateFlow()
@@ -203,7 +219,7 @@ class MorneyePackages(private val context: Context) {
                 loaded += MorneyeRepository(
                     id = o.optString("id").ifBlank { sha256Hex(url).take(16) },
                     url = url,
-                    name = o.optString("name").ifBlank { if (url == OFFICIAL_REGISTRY_URL) "Morneye official" else Uri.parse(url).host.orEmpty() },
+                    name = o.optString("name").ifBlank { if (url == OFFICIAL_REGISTRY_URL) "Mornye official" else Uri.parse(url).host.orEmpty() },
                     entries = entries,
                     refreshedAt = if (o.isNull("refreshedAt")) null else o.optLong("refreshedAt"),
                     error = if (o.isNull("error")) null else o.optString("error").takeIf { it.isNotBlank() }
@@ -218,7 +234,7 @@ class MorneyePackages(private val context: Context) {
                 MorneyeRepository(
                     id = sha256Hex(OFFICIAL_REGISTRY_URL).take(16),
                     url = OFFICIAL_REGISTRY_URL,
-                    name = "Morneye official"
+                    name = "Mornye official"
                 )
             )
             _repos.value = loaded
@@ -722,13 +738,45 @@ class MorneyePackages(private val context: Context) {
     }
 
     /**
-     * Resolves one search hit to a local audio file: getTrack → checkAvailability → download.
-     * Supports patterned-block decryption via `file.transformPatternedBlocks` and prefers real
-     * Dolby Atmos streams (Tidal / Amazon Music E-AC-3 JOC / AC-4) when requested & supported.
+     * Ensures [addonKey] is ready/verified. When [allowPrompt] is true (interactive taps),
+     * automatically opens the verification dialog over the active screen and awaits completion.
+     */
+    suspend fun ensureVerified(addonKey: String, allowPrompt: Boolean = true): Boolean {
+        val addon = _addons.value.firstOrNull { it.key == addonKey && it.enabled } ?: return false
+        if (accessStatus(addon).ready) return true
+        if (!allowPrompt) return false
+        return verifyPromptLock.withLock {
+            val fresh = _addons.value.firstOrNull { it.key == addonKey && it.enabled } ?: return@withLock false
+            if (accessStatus(fresh).ready) return@withLock true
+            val url = try { verify(addonKey) } catch (_: Throwable) { null }
+            if (url.isNullOrBlank()) return@withLock accessStatus(fresh).ready
+            val deferred = CompletableDeferred<Boolean>()
+            _pendingVerification.value = PendingMorneyeVerification(fresh, url, deferred)
+            try {
+                deferred.await() && accessStatus(fresh).ready
+            } finally {
+                _pendingVerification.value = null
+            }
+        }
+    }
+
+    private fun isVerificationError(msg: String?): Boolean {
+        if (msg.isNullOrBlank()) return false
+        val l = msg.lowercase(Locale.US)
+        return l.contains("verify_required") || l.contains("verification") ||
+            l.contains("needs login") || l.contains("http 428") || l.contains("status 428") ||
+            l.contains("http 401") || l.contains("status 401") || l.contains("unauthorized")
+    }
+
+    /**
+     * Resolves one search hit to a local audio file: verify (auto-popup when interactive) →
+     * getTrack → checkAvailability → download. Retries once after verification if the gateway
+     * responds with 401/428/VERIFY_REQUIRED.
      */
     suspend fun fetch(
         hit: MorneyeResult,
         preferAtmos: Boolean = false,
+        allowPrompt: Boolean = true,
         onProgress: (Long, Long) -> Unit = { _, _ -> }
     ): File {
         val addon = _addons.value.firstOrNull { it.key == hit.addonKey && it.enabled }
@@ -736,6 +784,29 @@ class MorneyePackages(private val context: Context) {
         if (!addon.permissions.file) {
             throw MorneyePackageError("${addon.displayName} has no file permission, so it cannot download")
         }
+        if (!accessStatus(addon).ready) {
+            if (!ensureVerified(addon.key, allowPrompt)) {
+                throw MorneyePackageError("${addon.displayName} needs verification before playback.")
+            }
+        }
+        return try {
+            fetchInternal(addon, hit, preferAtmos, onProgress)
+        } catch (e: Throwable) {
+            val shouldPrompt = isVerificationError(e.message) || !accessStatus(addon).ready
+            if (allowPrompt && shouldPrompt && ensureVerified(addon.key, allowPrompt = true)) {
+                fetchInternal(addon, hit, preferAtmos, onProgress)
+            } else {
+                throw e
+            }
+        }
+    }
+
+    private suspend fun fetchInternal(
+        addon: MorneyeAddon,
+        hit: MorneyeResult,
+        preferAtmos: Boolean,
+        onProgress: (Long, Long) -> Unit
+    ): File {
         // Isolated 256 MiB worker for downloads (prevents QuickJS OOM during segment decryption)
         val dlRt = runtime(addon.key, heapMb = 256)
         if (!dlRt.methods.contains("download")) {
@@ -835,15 +906,28 @@ class MorneyePackages(private val context: Context) {
     }
 
     /** Searches every enabled add-on that can browse; one add-on's failure doesn't hide the others' results. */
-    suspend fun search(query: String, limit: Int = 20): List<MorneyeResult> {
+    suspend fun search(query: String, limit: Int = 20, allowPrompt: Boolean = false): List<MorneyeResult> {
         val out = ArrayList<MorneyeResult>()
         for (addon in _addons.value.filter { it.enabled }) {
             try {
                 out += searchOne(addon, query, limit)
             } catch (e: Throwable) {
+                val msg = e.message ?: e.javaClass.simpleName
+                if (allowPrompt && isVerificationError(msg) && ensureVerified(addon.key, allowPrompt = true)) {
+                    try {
+                        out += searchOne(addon, query, limit)
+                        continue
+                    } catch (retryErr: Throwable) {
+                        com.lokal.music.nativeapp.core.LokalDiagnostics.warn(
+                            "Stream",
+                            "Mornye search retry(${addon.displayName}) failed: ${retryErr.message ?: retryErr.javaClass.simpleName}"
+                        )
+                        continue
+                    }
+                }
                 com.lokal.music.nativeapp.core.LokalDiagnostics.warn(
-                    "Morneye",
-                    "search(${addon.displayName}) failed: ${e.message ?: e.javaClass.simpleName}"
+                    "Stream",
+                    "Mornye search(${addon.displayName}) failed: $msg"
                 )
             }
         }

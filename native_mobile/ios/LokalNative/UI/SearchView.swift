@@ -180,7 +180,7 @@ struct SearchView: View {
                         Image(systemName: "info.circle")
                             .font(.system(size: 11))
                             .foregroundColor(.gray)
-                        Text("Sandboxed Morneye JS add-ons (.sflx) are currently Android-only.")
+                        Text("Sandboxed Mornye JS add-ons (.sflx) are currently Android-only.")
                             .font(.system(size: 10))
                             .foregroundColor(.gray)
                     }

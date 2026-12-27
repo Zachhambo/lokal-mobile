@@ -74,7 +74,7 @@ fun trackSourceLabel(track: Track): String {
     val id = track.id.lowercase(Locale.US)
     val uri = track.uri.lowercase(Locale.US)
     return when {
-        id.startsWith("morneye:") -> "Morneye add-on"
+        id.startsWith("morneye:") -> "Mornye add-on"
         id.startsWith("online:kouzu:") -> "Kouzu"
         id.startsWith("online:monochrome:") -> "Monochrome"
         id.startsWith("online:ytm:") -> "YouTube Music"

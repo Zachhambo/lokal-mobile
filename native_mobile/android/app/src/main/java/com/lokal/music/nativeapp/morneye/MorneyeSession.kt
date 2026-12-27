@@ -159,6 +159,10 @@ class MorneyeSignedSession(
 
     private fun verification(): JSONObject = JSONObject()
         .put("ok", false)
+        .put("status", 428)
+        .put("statusCode", 428)
+        .put("code", "VERIFY_REQUIRED")
+        .put("error_code", "VERIFY_REQUIRED")
         .put("needsVerification", true)
         .put("error", "VERIFY_REQUIRED")
         .put("auth_url", pendingUrl ?: "")
@@ -404,7 +408,9 @@ class MorneyeSignedSession(
         body: String = "",
         headers: Map<String, String> = emptyMap()
     ): JSONObject {
-        rateLimitError()?.let { return JSONObject().put("ok", false).put("status", 429).put("error", it) }
+        rateLimitError()?.let {
+            return JSONObject().put("ok", false).put("status", 429).put("statusCode", 429).put("error", it)
+        }
         return try {
             var rec = record()
             if (!usable(rec) || blocked) {
@@ -421,7 +427,9 @@ class MorneyeSignedSession(
                 val (status, respHeaders, respBody) = httpJson(url, method, body, merged)
                 if (status == 429) {
                     rememberRateLimit(respHeaders, respBody)
-                    return JSONObject().put("ok", false).put("status", 429).put("error", rateLimitError() ?: "Rate limited")
+                    val err = rateLimitError() ?: "Rate limited"
+                    com.lokal.music.nativeapp.core.LokalDiagnostics.warn("Stream", "Mornye signedFetch $method $path -> HTTP 429 ($err)")
+                    return JSONObject().put("ok", false).put("status", 429).put("statusCode", 429).put("error", err)
                 }
                 val contract = try { JSONObject(respBody) } catch (_: Exception) { JSONObject() }
                 val code = contract.optString("code").trim().uppercase(Locale.US)
@@ -454,20 +462,39 @@ class MorneyeSignedSession(
                 respHeaders.forEach { (k, v) -> headersObj.put(k, v) }
                 val terminalClient = status in 400..499 && status != 408 && status != 429
                 val retryMode = contract.optString("retry_mode").ifBlank { if (terminalClient) "none" else "" }
-                return JSONObject()
+                val retrySeconds = contract.optDouble("retry_after_seconds", 0.0)
+                val needsVerify = status == 428 || code == "VERIFY_REQUIRED"
+                if (status !in 200..299) {
+                    com.lokal.music.nativeapp.core.LokalDiagnostics.warn(
+                        "Stream",
+                        "Mornye signedFetch $method $path -> HTTP $status code=$code needsVerify=$needsVerify"
+                    )
+                }
+                val out = JSONObject()
                     .put("ok", status in 200..299)
                     .put("status", status)
+                    .put("statusCode", status)
                     .put("body", respBody)
                     .put("headers", headersObj)
                     .put("code", code)
                     .put("retryable", contract.optBoolean("retryable") && retryMode != "none")
                     .put("retryMode", retryMode)
-                    .put("retryAfterSeconds", contract.optDouble("retry_after_seconds", 0.0))
-                    .put("needsVerification", status == 428 || code == "VERIFY_REQUIRED")
+                    .put("retryAfterSeconds", retrySeconds)
+                    .put("needsVerification", needsVerify)
+                if (code.isNotEmpty()) {
+                    out.put("error_code", code)
+                        .put("error_origin", contract.optString("origin"))
+                        .put("error_action", contract.optString("action"))
+                        .put("retry_after_seconds", retrySeconds)
+                }
+                return out
             }
-            JSONObject().put("ok", false).put("error", "Signed request failed")
+            com.lokal.music.nativeapp.core.LokalDiagnostics.warn("Stream", "Mornye signedFetch $method $path -> exhausted retries")
+            JSONObject().put("ok", false).put("status", 0).put("statusCode", 0).put("error", "Signed request failed")
         } catch (e: Throwable) {
-            JSONObject().put("ok", false).put("error", e.message ?: "Signed request failed")
+            val msg = e.message ?: "Signed request failed"
+            com.lokal.music.nativeapp.core.LokalDiagnostics.warn("Stream", "Mornye signedFetch $method $path threw: $msg")
+            JSONObject().put("ok", false).put("status", 0).put("statusCode", 0).put("error", msg)
         }
     }
 }

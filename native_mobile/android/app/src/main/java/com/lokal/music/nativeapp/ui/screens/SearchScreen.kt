@@ -91,7 +91,7 @@ fun SearchScreen(
             onlineTracks = unified.tracks
             onlineErrors = unified.errors
             onlineResults = if (hasEnabledAddons) {
-                try { morneye.search(rawQuery, 20) } catch (_: Throwable) { emptyList() }
+                try { morneye.search(rawQuery, 20, allowPrompt = true) } catch (_: Throwable) { emptyList() }
             } else emptyList()
             onlineStatus = null
         } catch (e: Throwable) {
@@ -249,7 +249,7 @@ fun SearchScreen(
             if (!onlineLoading && rawQuery.length < 2) {
                 item {
                     Text(
-                        "Type at least 2 characters to search online sources (Kouzu, Monochrome, SoundCloud, YTM, HTTP & Morneye add-ons).",
+                        "Type at least 2 characters to search online sources (Kouzu, Monochrome, SoundCloud, YTM, HTTP & Mornye add-ons).",
                         style = MaterialTheme.typography.bodyMedium,
                         color = palette.textSecondary
                     )

@@ -638,7 +638,7 @@ struct SourcesAndAccountsView: View {
             Text("HTTP Music Add-ons")
                 .font(.system(size: 16, weight: .bold))
                 .foregroundColor(.white)
-            Text("Note: Sandboxed JS Morneye add-ons (.sflx) are currently Android-only.")
+            Text("Note: Sandboxed JS Mornye add-ons (.sflx) are currently Android-only.")
                 .font(.system(size: 11))
                 .foregroundColor(.gray)
             TextField("HTTPS add-on URL", text: $addonUrl)

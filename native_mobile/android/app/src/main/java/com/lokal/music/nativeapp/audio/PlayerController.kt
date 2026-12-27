@@ -3094,10 +3094,10 @@ class PlayerController(
                 return@withContext true
             }
         }
-        val morneyeTrack = resolveTrackFromMorneye(title, artist, durationMs, artworkUrl)
+        val morneyeTrack = resolveTrackFromMorneye(title, artist, durationMs, artworkUrl, allowPrompt = true)
         if (morneyeTrack != null) {
             withContext(Dispatchers.Main) {
-                playQueue(listOf(morneyeTrack), startIndex = 0, source = "Morneye", keepShuffleOrder = true)
+                playQueue(listOf(morneyeTrack), startIndex = 0, source = "Mornye", keepShuffleOrder = true)
             }
             return@withContext true
         }
@@ -3861,7 +3861,8 @@ class PlayerController(
         artist: String,
         durationMs: Long,
         artworkUrl: String?,
-        fixedId: String? = null
+        fixedId: String? = null,
+        allowPrompt: Boolean = true
     ): Track? {
         return try {
             val morneye = (context.applicationContext as? com.lokal.music.nativeapp.LokalNativeApplication)?.morneye
@@ -3881,7 +3882,7 @@ class PlayerController(
                 }
                 score
             } ?: return null
-            val file = morneye.fetch(best, preferAtmos = _state.value.preferDolbyAtmos)
+            val file = morneye.fetch(best, preferAtmos = _state.value.preferDolbyAtmos, allowPrompt = allowPrompt)
             val atmosVerified = LokalAtmos.isAtmosFile(file.path)
             Track(
                 id = fixedId ?: "morneye:${best.addonKey}:${best.id}",
@@ -3902,7 +3903,7 @@ class PlayerController(
         }
     }
 
-    private suspend fun resolveDiscoveryToTrack(pendingId: String, dt: DiscoveryTrack): Track? {
+    private suspend fun resolveDiscoveryToTrack(pendingId: String, dt: DiscoveryTrack, allowPrompt: Boolean = true): Track? {
         resolvedPendingCache[pendingId]?.takeIf {
             SystemClock.uptimeMillis() - it.first < 20 * 60 * 1000L
         }?.let { return it.second }
@@ -3936,7 +3937,7 @@ class PlayerController(
             }
         }
         if (resolved == null) {
-            resolved = resolveTrackFromMorneye(dt.title, dt.artist, dt.durationMs, dt.artworkUrl, fixedId = pendingId)
+            resolved = resolveTrackFromMorneye(dt.title, dt.artist, dt.durationMs, dt.artworkUrl, fixedId = pendingId, allowPrompt = allowPrompt)
         }
         val finalTrack = resolved ?: return null
         resolvedPendingCache[pendingId] = SystemClock.uptimeMillis() to finalTrack
@@ -3962,7 +3963,7 @@ class PlayerController(
             return out
         }
 
-        when {
+        val result = when {
             track.sourceId == "ytm" -> {
                 val sess = core.ytmGetSession()
                 val cookieHdr = sess.optString("cookie_header").takeIf { it.isNotBlank() }
@@ -3974,63 +3975,94 @@ class PlayerController(
                     finalCodec = nativeAudio.codec
                     finalBitrate = nativeAudio.bitrateKbps
                     finalQuality = "HIGH"
+                    null
                 } else {
-                    val obj = core.ytmResolveStream(track.id, preferMp4Only = false).getOrNull() ?: return null
-                    val u = obj.optString("stream_url")
-                    if (u.isBlank()) return null
-                    finalUrl = u
-                    finalHeaders = parseHdrs(obj.optJSONObject("headers"))
-                    finalCodec = obj.optString("codec").ifBlank { finalCodec }
-                    finalBitrate = obj.optInt("bitrate_kbps", 0).takeIf { it > 0 }
+                    val r = core.ytmResolveStream(track.id, preferMp4Only = false)
+                    val obj = r.getOrNull()
+                    val u = obj?.optString("stream_url").orEmpty()
+                    if (obj == null || u.isBlank()) {
+                        r.exceptionOrNull()?.message ?: "YTM returned empty stream URL"
+                    } else {
+                        finalUrl = u
+                        finalHeaders = parseHdrs(obj.optJSONObject("headers"))
+                        finalCodec = obj.optString("codec").ifBlank { finalCodec }
+                        finalBitrate = obj.optInt("bitrate_kbps", 0).takeIf { it > 0 }
+                        null
+                    }
                 }
             }
             track.sourceId == "soundcloud" -> {
-                val obj = core.soundcloudResolveTrack(track.id, track.streamUrl, allowOggHls = true).getOrNull() ?: return null
-                val u = obj.optString("stream_url")
-                if (u.isBlank()) return null
-                finalUrl = u
-                finalHeaders = parseHdrs(obj.optJSONObject("headers"))
-                finalCodec = obj.optString("codec").ifBlank { finalCodec }
-                finalQuality = obj.optString("quality").ifBlank { finalQuality }
-                finalBitrate = obj.optInt("bitrate_kbps", 0).takeIf { it > 0 }
+                val r = core.soundcloudResolveTrack(track.id, track.streamUrl, allowOggHls = true)
+                val obj = r.getOrNull()
+                val u = obj?.optString("stream_url").orEmpty()
+                if (obj == null || u.isBlank()) {
+                    r.exceptionOrNull()?.message ?: "SoundCloud returned empty stream URL"
+                } else {
+                    finalUrl = u
+                    finalHeaders = parseHdrs(obj.optJSONObject("headers"))
+                    finalCodec = obj.optString("codec").ifBlank { finalCodec }
+                    finalQuality = obj.optString("quality").ifBlank { finalQuality }
+                    finalBitrate = obj.optInt("bitrate_kbps", 0).takeIf { it > 0 }
+                    null
+                }
             }
             track.sourceId == "kouzu" -> {
-                val obj = core.kouzuResolveStream(track.id, preferSaver = _state.value.ecoDataMode).getOrNull() ?: return null
-                val u = obj.optString("stream_url")
-                if (u.isBlank()) return null
-                finalUrl = u
-                finalHeaders = parseHdrs(obj.optJSONObject("headers"))
-                finalCodec = obj.optString("codec").ifBlank { finalCodec }
-                finalQuality = obj.optString("quality").ifBlank { finalQuality }
-                finalBitrate = obj.optInt("bitrate_kbps", 0).takeIf { it > 0 }
-                finalSampleRate = obj.optInt("sample_rate_hz", 0).takeIf { it > 0 }
-                finalBitDepth = obj.optInt("bit_depth", 0).takeIf { it > 0 }
+                val r = core.kouzuResolveStream(track.id, preferSaver = _state.value.ecoDataMode)
+                val obj = r.getOrNull()
+                val u = obj?.optString("stream_url").orEmpty()
+                if (obj == null || u.isBlank()) {
+                    r.exceptionOrNull()?.message ?: "Kouzu returned empty stream URL"
+                } else {
+                    finalUrl = u
+                    finalHeaders = parseHdrs(obj.optJSONObject("headers"))
+                    finalCodec = obj.optString("codec").ifBlank { finalCodec }
+                    finalQuality = obj.optString("quality").ifBlank { finalQuality }
+                    finalBitrate = obj.optInt("bitrate_kbps", 0).takeIf { it > 0 }
+                    finalSampleRate = obj.optInt("sample_rate_hz", 0).takeIf { it > 0 }
+                    finalBitDepth = obj.optInt("bit_depth", 0).takeIf { it > 0 }
+                    null
+                }
             }
             track.sourceId == "monochrome" -> {
-                val obj = core.monochromeResolveStream(track.id).getOrNull() ?: return null
-                val u = obj.optString("stream_url")
-                if (u.isBlank()) return null
-                finalUrl = u
-                finalHeaders = parseHdrs(obj.optJSONObject("headers"))
-                finalCodec = obj.optString("codec").ifBlank { finalCodec }
-                finalQuality = obj.optString("quality").ifBlank { finalQuality }
-                finalSampleRate = obj.optInt("sample_rate_hz", 0).takeIf { it > 0 }
-                finalBitDepth = obj.optInt("bit_depth", 0).takeIf { it > 0 }
+                val r = core.monochromeResolveStream(track.id)
+                val obj = r.getOrNull()
+                val u = obj?.optString("stream_url").orEmpty()
+                if (obj == null || u.isBlank()) {
+                    r.exceptionOrNull()?.message ?: "Monochrome returned empty stream URL"
+                } else {
+                    finalUrl = u
+                    finalHeaders = parseHdrs(obj.optJSONObject("headers"))
+                    finalCodec = obj.optString("codec").ifBlank { finalCodec }
+                    finalQuality = obj.optString("quality").ifBlank { finalQuality }
+                    finalSampleRate = obj.optInt("sample_rate_hz", 0).takeIf { it > 0 }
+                    finalBitDepth = obj.optInt("bit_depth", 0).takeIf { it > 0 }
+                    null
+                }
             }
             track.sourceId.startsWith("http:") -> {
                 val cacheDir = File(context.cacheDir, "addon_streams").apply { mkdirs() }.absolutePath
-                val obj = core.httpAddonResolveStream(track.sourceId, track.id, cacheDir).getOrNull() ?: return null
-                val u = obj.optString("stream_url")
-                if (u.isBlank()) return null
-                finalUrl = u
-                finalHeaders = parseHdrs(obj.optJSONObject("headers"))
-                finalCodec = obj.optString("codec").ifBlank { finalCodec }
-                finalQuality = obj.optString("quality").ifBlank { finalQuality }
+                val r = core.httpAddonResolveStream(track.sourceId, track.id, cacheDir)
+                val obj = r.getOrNull()
+                val u = obj?.optString("stream_url").orEmpty()
+                if (obj == null || u.isBlank()) {
+                    r.exceptionOrNull()?.message ?: "HTTP add-on returned empty stream URL"
+                } else {
+                    finalUrl = u
+                    finalHeaders = parseHdrs(obj.optJSONObject("headers"))
+                    finalCodec = obj.optString("codec").ifBlank { finalCodec }
+                    finalQuality = obj.optString("quality").ifBlank { finalQuality }
+                    null
+                }
             }
             else -> {
-                if (finalUrl.isBlank()) return null
+                if (finalUrl.isBlank()) "Empty stream URL" else null
             }
         }
+        if (result != null) {
+            LokalDiagnostics.warn("Stream", "resolve(${track.sourceId}/${track.id}) failed for '${track.title}': $result")
+            return null
+        }
+        LokalDiagnostics.info("Stream", "resolve(${track.sourceId}/${track.id}) ok codec=$finalCodec quality=$finalQuality")
         return Track(
             id = fixedId,
             title = track.title,
@@ -4114,7 +4146,7 @@ class PlayerController(
                 if (posInWindow > 0) delay(1800L) // Immediate for +1, staggered 1.8s for +2..+4 (matching Flutter!)
                 val (_, pending) = pair
                 val dt = pendingDiscoveryMeta[pending.id] ?: continue
-                val resolved = resolveDiscoveryToTrack(pending.id, dt) ?: continue
+                val resolved = resolveDiscoveryToTrack(pending.id, dt, allowPrompt = false) ?: continue
                 withContext(Dispatchers.Main) {
                     val liveQ = _state.value.queue.toMutableList()
                     val idxNow = liveQ.indexOfFirst { it.id == pending.id }
@@ -4317,12 +4349,14 @@ class PlayerController(
             var finalBitDepth: Int? = null
 
             fun fail(msg: String) {
-                LokalDiagnostics.warn("Online", "playOnlineTrack(${track.sourceId}/${track.id}) failed: $msg")
+                LokalDiagnostics.warn("Stream", "playOnlineTrack(${track.sourceId}/${track.id}) FAILED for '${track.title}': $msg")
                 scope.launch(Dispatchers.Main) {
                     _state.update { it.copy(playbackError = msg) }
                     onError(msg)
                 }
             }
+
+            LokalDiagnostics.info("Stream", "playOnlineTrack(${track.sourceId}/${track.id}) start '${track.artist} - ${track.title}'")
 
             suspend fun tryFallback(primaryError: String): Boolean {
                 LokalDiagnostics.warn("Online", "Primary source ${track.sourceId}/${track.id} failed ($primaryError); trying fallback sources")
@@ -4344,10 +4378,10 @@ class PlayerController(
                             return true
                         }
                     }
-                    val morneyeTrack = resolveTrackFromMorneye(track.title, track.artist, track.durationMs, track.artworkUrl)
+                    val morneyeTrack = resolveTrackFromMorneye(track.title, track.artist, track.durationMs, track.artworkUrl, allowPrompt = true)
                     if (morneyeTrack != null) {
                         withContext(Dispatchers.Main) {
-                            playQueue(listOf(morneyeTrack), startIndex = 0, source = "Morneye", keepShuffleOrder = true)
+                            playQueue(listOf(morneyeTrack), startIndex = 0, source = "Mornye", keepShuffleOrder = true)
                         }
                         return true
                     }

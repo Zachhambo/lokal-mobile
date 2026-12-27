@@ -12,8 +12,14 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
-import dev.chrisbanes.haze.hazeSource
-import dev.chrisbanes.haze.rememberHazeState
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.rememberGraphicsLayer
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
+import com.lokal.music.nativeapp.ui.components.LocalBackdropGraphicsLayer
+import com.lokal.music.nativeapp.ui.components.LocalBackdropOriginInRoot
+import com.lokal.music.nativeapp.ui.components.MorneyeAuthDialog
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -274,7 +280,10 @@ private fun LokalNativeRoot(controller: PlayerController) {
         }
     }
 
-    val hazeState = rememberHazeState()
+    val backdropLayer = rememberGraphicsLayer()
+    var backdropOriginInRoot by remember { mutableStateOf(Offset.Zero) }
+    val morneyePackages = remember(context) { (context.applicationContext as LokalNativeApplication).morneye }
+    val pendingMornyeVerify by morneyePackages.pendingVerification.collectAsState()
     val reducedMotion = LocalReducedMotion.current
     val lifecycleOwner = LocalLifecycleOwner.current
 
@@ -355,6 +364,10 @@ private fun LokalNativeRoot(controller: PlayerController) {
         }
     }
 
+    CompositionLocalProvider(
+        LocalBackdropGraphicsLayer provides backdropLayer,
+        LocalBackdropOriginInRoot provides backdropOriginInRoot
+    ) {
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -386,8 +399,14 @@ private fun LokalNativeRoot(controller: PlayerController) {
                     .weight(1f)
                     .fillMaxHeight()
                     .nestedScroll(dockScrollConnection)
-                    // Everything the glass dock / mini player floats over.
-                    .hazeSource(hazeState)
+                    .onGloballyPositioned { coords -> backdropOriginInRoot = coords.positionInRoot() }
+                    // Record live backdrop for Flutter's clear refractive glass dock (zero blur!).
+                    .drawWithContent {
+                        backdropLayer.record {
+                            this@drawWithContent.drawContent()
+                        }
+                        drawLayer(backdropLayer)
+                    }
             ) {
                 // Keep Crossfade mounted as the base layer so Back from Detail/Settings never resets Cover Flow or Library state.
                 Crossfade(
@@ -543,7 +562,7 @@ private fun LokalNativeRoot(controller: PlayerController) {
                     initialPlayerPanel = "queue"
                     nowPlayingExpanded = true
                 },
-                hazeState = hazeState,
+                hazeState = null,
                 sheetProgressProvider = sheetProgressProvider,
                 dockOccluded = dockOccluded,
                 sheetInteractive = sheetInteractive,
@@ -897,4 +916,14 @@ private fun LokalNativeRoot(controller: PlayerController) {
             }
         )
     }
+
+    pendingMornyeVerify?.let { pv ->
+        MorneyeAuthDialog(
+            packages = morneyePackages,
+            addon = pv.addon,
+            url = pv.url,
+            onDismiss = { verified -> pv.complete(verified) }
+        )
+    }
+    } // CompositionLocalProvider (LocalBackdropGraphicsLayer)
 }

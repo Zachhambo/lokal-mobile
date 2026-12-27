@@ -90,9 +90,6 @@ import com.lokal.music.nativeapp.ui.theme.LocalLokalPalette
 import com.lokal.music.nativeapp.ui.theme.LokalSpringEasing
 import com.lokal.music.nativeapp.ui.theme.lokalGlass
 import dev.chrisbanes.haze.HazeState
-import dev.chrisbanes.haze.HazeStyle
-import dev.chrisbanes.haze.HazeTint
-import dev.chrisbanes.haze.hazeEffect
 
 /**
  * 1:1 Flutter `KonnektedDock` + `konnektedDockGlass` visual parity:
@@ -102,62 +99,27 @@ import dev.chrisbanes.haze.hazeEffect
  * - Sliding `50.dp` `14%` accent capsule indicator across Home · Library · You
  * - Keeps `swipeToSkip` and finger-driven upward drag to open the full player
  */
+/**
+ * 1:1 Flutter `KonnektedDock` + `konnektedDockGlass` clear refractive glass (ZERO blur):
+ * Delegates directly to [konnektedRefractiveGlass] using the live recorded backdrop layer.
+ */
+@Composable
 private fun Modifier.konnektedDockGlass(
     isLight: Boolean,
     isUltra: Boolean,
     isPerf: Boolean,
-    hazeState: HazeState?
+    @Suppress("UNUSED_PARAMETER") hazeState: HazeState?,
+    enableRefraction: Boolean = true
 ): Modifier {
-    val fillAlpha = when {
-        isPerf -> if (isLight) 0.40f else 0.28f
-        else -> if (isLight) 0.16f else 0.12f
-    }
-    val baseFill = (if (isLight) Color(0xFFFAFAFA) else Color(0xFF121212)).copy(alpha = fillAlpha)
-    val rimStrength = if (isPerf) 0.82f * 0.6f else 0.82f
-    val primaryRim = Brush.linearGradient(
-        0.0f to Color.White.copy(alpha = (if (isLight) 0.90f else 0.50f) * rimStrength),
-        0.5f to Color.White.copy(alpha = 0.08f * rimStrength),
-        1.0f to Color.White.copy(alpha = (if (isLight) 0.60f else 0.30f) * rimStrength)
+    val backdrop = if (enableRefraction) LocalBackdropGraphicsLayer.current else null
+    val origin = LocalBackdropOriginInRoot.current
+    return this.konnektedRefractiveGlass(
+        isLight = isLight,
+        isUltra = isUltra,
+        isPerf = isPerf,
+        backdropLayer = backdrop,
+        backdropOriginInRoot = origin
     )
-    val glintRim = Brush.linearGradient(
-        0.0f to Color.White.copy(alpha = (if (isLight) 0.46f else 0.55f) * rimStrength),
-        0.38f to Color.White.copy(alpha = 0.08f * rimStrength),
-        1.0f to Color.White.copy(alpha = (if (isLight) 0.20f else 0.30f) * rimStrength)
-    )
-    val shadowColor = Color.Black.copy(alpha = if (isLight) 0.10f else 0.30f)
-    return this
-        .then(
-            if (isUltra) Modifier
-            else Modifier.shadow(
-                elevation = 16.dp,
-                shape = CircleShape,
-                ambientColor = shadowColor,
-                spotColor = shadowColor
-            )
-        )
-        .clip(CircleShape)
-        .then(
-            if (hazeState != null && !isUltra) {
-                Modifier.hazeEffect(
-                    state = hazeState,
-                    style = HazeStyle(
-                        backgroundColor = if (isLight) Color.White else Color(0xFF121212),
-                        tint = HazeTint(baseFill),
-                        blurRadius = 18.dp,
-                        noiseFactor = 0f
-                    )
-                )
-            } else {
-                Modifier.background(baseFill, CircleShape)
-            }
-        )
-        .border(width = 1.dp, brush = primaryRim, shape = CircleShape)
-        .border(width = 0.85.dp, brush = glintRim, shape = CircleShape)
-        .border(
-            width = 0.5.dp,
-            color = (if (isLight) Color.Black else Color.White).copy(alpha = (if (isLight) 0.06f else 0.10f) * rimStrength),
-            shape = CircleShape
-        )
 }
 
 private val DockEaseInOutCubic = CubicBezierEasing(0.42f, 0.0f, 0.58f, 1.0f)
@@ -320,7 +282,7 @@ fun MobileGlassDock(
                 .offset(x = capsuleLeft, y = capsuleTop)
                 .width(capsuleW)
                 .height(capsuleH)
-                .konnektedDockGlass(palette.isLight, isUltra, isPerf, effectiveHaze)
+                .konnektedDockGlass(palette.isLight, isUltra, isPerf, effectiveHaze, enableRefraction = !dockOccluded)
                 .let { base ->
                     if (t <= 0.5f) {
                         base.pointerInput(capsuleOpenW) {
@@ -492,7 +454,7 @@ fun MobileGlassDock(
             modifier = Modifier
                 .offset(x = searchLeft, y = searchTop)
                 .size(searchSize)
-                .konnektedDockGlass(palette.isLight, isUltra, isPerf, effectiveHaze)
+                .konnektedDockGlass(palette.isLight, isUltra, isPerf, effectiveHaze, enableRefraction = !dockOccluded)
                 .clickable { onSelectTab(PrimaryTab.SEARCH) },
             contentAlignment = Alignment.Center
         ) {
@@ -602,7 +564,7 @@ fun MobileFloatingMiniPlayer(
                     }
                 }
             }
-            .konnektedDockGlass(palette.isLight, isUltra, isPerf, hazeState)
+            .konnektedDockGlass(palette.isLight, isUltra, isPerf, hazeState, enableRefraction = hazeState != null)
             .clickable(onClick = onExpand)
     ) {
         // Horizontal legibility scrim (1:1 Flutter stops: 0, 0.17, 0.55, 1.0)

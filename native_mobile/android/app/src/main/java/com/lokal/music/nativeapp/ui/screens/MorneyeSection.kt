@@ -152,7 +152,7 @@ fun MorneyeSection(controller: PlayerController) {
                 modifier = Modifier.fillMaxWidth().lokalSurface(cornerRadius = LokalRadius.Lg).padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Text("Morneye add-ons", style = MaterialTheme.typography.titleMedium, color = palette.textPrimary)
+                Text("Mornye add-ons", style = MaterialTheme.typography.titleMedium, color = palette.textPrimary)
                 Text(
                     "Third-party add-ons run in a sandbox restricted to their declared network domains. " +
                         "Supports signed sessions, OAuth login, per-addon settings, quality selection, search, and downloads. " +
@@ -186,7 +186,7 @@ fun MorneyeSection(controller: PlayerController) {
                 ) {
                     Icon(Icons.Default.Extension, null, tint = palette.textSecondary, modifier = Modifier.size(28.dp))
                     Text("No add-ons installed", fontSize = LokalType.BodyLarge, color = palette.textPrimary, fontWeight = FontWeight.Medium)
-                    Text("Open Repositories to browse the Morneye official catalogue or install a .sflx file.", fontSize = LokalType.Small, color = palette.textSecondary)
+                    Text("Open Repositories to browse the Mornye official catalogue or install a .sflx file.", fontSize = LokalType.Small, color = palette.textSecondary)
                 }
             }
 
@@ -438,7 +438,7 @@ fun MorneyeSection(controller: PlayerController) {
 
             if (catalogue.isEmpty()) {
                 Text(
-                    "No catalogue packages loaded yet. Pull refresh above to fetch from Morneye official.",
+                    "No catalogue packages loaded yet. Pull refresh above to fetch from Mornye official.",
                     fontSize = LokalType.Small,
                     color = palette.textSecondary
                 )
@@ -714,7 +714,7 @@ private fun MorneyeCatalogueRow(
                 Text(entry.description, fontSize = LokalType.Small, color = palette.textSecondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
             if (!entry.compatible) {
-                Text("Requires newer Morneye runtime", fontSize = LokalType.Caption, color = palette.danger)
+                Text("Requires newer Mornye runtime", fontSize = LokalType.Caption, color = palette.danger)
             }
         }
         when {

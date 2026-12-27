@@ -32,7 +32,7 @@ struct DevicesLinkView: View {
                         Text("Devices & Link")
                             .font(.system(size: 30, weight: .bold))
                             .foregroundColor(.white)
-                        Text("Lokal Link v2 · Morneye Handoff")
+                        Text("Lokal Link v2 · Mornye Handoff")
                             .font(.system(size: 12))
                             .foregroundColor(Color(red: 0.58, green: 0.60, blue: 0.68))
                     }

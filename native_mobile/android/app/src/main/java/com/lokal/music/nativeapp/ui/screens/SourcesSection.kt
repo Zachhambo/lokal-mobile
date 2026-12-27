@@ -1,6 +1,22 @@
 package com.lokal.music.nativeapp.ui.screens
 
+import android.content.Intent
+import android.net.Uri
+import android.util.Base64
 import android.widget.Toast
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import java.io.BufferedReader
+import java.io.InputStreamReader
+import java.net.HttpURLConnection
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.SocketTimeoutException
+import java.net.URL
+import java.security.MessageDigest
+import java.security.SecureRandom
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -39,6 +55,8 @@ fun SourcesSection(state: LokalUiState, controller: PlayerController) {
 
     var kouzuKeyDraft by remember { mutableStateOf("") }
     var kouzuUsageStatus by remember { mutableStateOf<String?>(null) }
+    var kouzuConnecting by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
 
     var addonUrlDraft by remember { mutableStateOf("") }
     var addonKeyDraft by remember { mutableStateOf("") }
@@ -79,6 +97,43 @@ fun SourcesSection(state: LokalUiState, controller: PlayerController) {
                     checked = cfg.kouzuEnabled,
                     enabled = cfg.kouzuHasKey,
                     onCheckedChange = { controller.updateOnlineSourceConfig(kouzuEnabled = it) }
+                )
+            }
+            Button(
+                onClick = {
+                    if (kouzuConnecting) return@Button
+                    kouzuConnecting = true
+                    kouzuUsageStatus = "Opening browser for Kouzu sign-in…"
+                    scope.launch {
+                        val res = connectKouzuWithOAuth(context)
+                        kouzuConnecting = false
+                        res.onSuccess { (apiKey, account) ->
+                            controller.setKouzuKey(apiKey) { saveRes ->
+                                saveRes.onSuccess {
+                                    controller.updateOnlineSourceConfig(kouzuEnabled = true)
+                                    kouzuUsageStatus = if (!account.isNullOrBlank()) "Connected as $account" else "Connected to Kouzu"
+                                    Toast.makeText(context, "Kouzu connected!", Toast.LENGTH_SHORT).show()
+                                }.onFailure { err ->
+                                    kouzuUsageStatus = err.message ?: "Failed to save Kouzu key"
+                                }
+                            }
+                        }.onFailure { err ->
+                            kouzuUsageStatus = err.message ?: "Kouzu sign-in failed"
+                        }
+                    }
+                },
+                enabled = !kouzuConnecting,
+                colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.onAccent),
+                shape = RoundedCornerShape(50),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Icon(Icons.Default.Login, null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    if (kouzuConnecting) "Waiting for browser sign-in…"
+                    else if (cfg.kouzuHasKey) "Reconnect with Kouzu"
+                    else "Sign in with Kouzu",
+                    fontWeight = FontWeight.SemiBold
                 )
             }
             OutlinedTextField(
@@ -405,5 +460,115 @@ fun SourcesSection(state: LokalUiState, controller: PlayerController) {
                 }
             }
         }
+    }
+}
+
+private suspend fun connectKouzuWithOAuth(context: android.content.Context): Result<Pair<String, String?>> = withContext(Dispatchers.IO) {
+    val host = "data.kouzu.in"
+    val rng = SecureRandom()
+    val verifierBytes = ByteArray(32).also { rng.nextBytes(it) }
+    val verifier = Base64.encodeToString(verifierBytes, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+    val challengeBytes = MessageDigest.getInstance("SHA-256").digest(verifier.toByteArray(Charsets.UTF_8))
+    val challenge = Base64.encodeToString(challengeBytes, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+    val state = ByteArray(16).also { rng.nextBytes(it) }.joinToString("") { "%02x".format(it) }
+
+    val server = ServerSocket(0, 4, InetAddress.getByName("127.0.0.1"))
+    server.soTimeout = 180_000
+    val redirectUri = "http://localhost:${server.localPort}/kouzu/callback"
+
+    try {
+        val authorizeUri = Uri.Builder()
+            .scheme("https")
+            .authority(host)
+            .path("/api/connect/authorize")
+            .appendQueryParameter("app", "Lokal")
+            .appendQueryParameter("state", state)
+            .appendQueryParameter("redirect_uri", redirectUri)
+            .appendQueryParameter("code_challenge", challenge)
+            .appendQueryParameter("code_challenge_method", "S256")
+            .build()
+
+        val launched = withContext(Dispatchers.Main) {
+            runCatching {
+                context.startActivity(Intent(Intent.ACTION_VIEW, authorizeUri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                true
+            }.getOrDefault(false)
+        }
+        if (!launched) {
+            return@withContext Result.failure(IllegalStateException("Could not open browser for Kouzu sign-in. Paste your API key below."))
+        }
+
+        val deadline = System.currentTimeMillis() + 180_000L
+        while (System.currentTimeMillis() < deadline) {
+            val socket = try { server.accept() } catch (_: SocketTimeoutException) {
+                return@withContext Result.failure(IllegalStateException("Kouzu sign-in timed out. Please try again."))
+            }
+            socket.use { s ->
+                val reader = BufferedReader(InputStreamReader(s.getInputStream(), Charsets.UTF_8))
+                val reqLine = reader.readLine().orEmpty()
+                val rawTarget = reqLine.split(" ").getOrNull(1).orEmpty()
+                val parsed = Uri.parse("http://localhost$rawTarget")
+                if (parsed.path != "/kouzu/callback") {
+                    s.getOutputStream().write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".toByteArray())
+                    s.getOutputStream().flush()
+                    return@use
+                }
+                val err = parsed.getQueryParameter("error")
+                val returnedState = parsed.getQueryParameter("state")
+                val code = parsed.getQueryParameter("code")
+                fun sendHtml(status: String, title: String, msg: String) {
+                    val body = "<!doctype html><html><body style='font-family:system-ui;background:#0d0d12;color:#f5f5f7;padding:40px;text-align:center'><h2>$title</h2><p>$msg</p></body></html>"
+                    val bytes = body.toByteArray(Charsets.UTF_8)
+                    val hdr = "HTTP/1.1 $status\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n"
+                    s.getOutputStream().write(hdr.toByteArray(Charsets.UTF_8))
+                    s.getOutputStream().write(bytes)
+                    s.getOutputStream().flush()
+                }
+                if (!err.isNullOrBlank()) {
+                    sendHtml("200 OK", "Sign-in cancelled", "You can return to Lokal.")
+                    return@withContext Result.failure(IllegalStateException("Kouzu sign-in was cancelled."))
+                }
+                if (code.isNullOrBlank() || returnedState != state) {
+                    sendHtml("400 Bad Request", "Sign-in error", "State mismatch. Please try again from Lokal.")
+                    return@withContext Result.failure(IllegalStateException("Kouzu sign-in state mismatch. Try again."))
+                }
+                val conn = (URL("https://$host/api/connect/token").openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    doOutput = true
+                    connectTimeout = 15_000
+                    readTimeout = 15_000
+                    setRequestProperty("Content-Type", "application/json")
+                    setRequestProperty("Accept", "application/json")
+                }
+                val payload = JSONObject()
+                    .put("code", code)
+                    .put("redirect_uri", redirectUri)
+                    .put("code_verifier", verifier)
+                    .toString()
+                conn.outputStream.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
+                val st = conn.responseCode
+                val respText = (if (st in 200..299) conn.inputStream else conn.errorStream)
+                    ?.bufferedReader()?.use { it.readText() }.orEmpty()
+                conn.disconnect()
+                if (st !in 200..299) {
+                    sendHtml("502 Bad Gateway", "Connection failed", "Could not exchange token with Kouzu (HTTP $st).")
+                    return@withContext Result.failure(IllegalStateException("Kouzu token exchange failed (HTTP $st)."))
+                }
+                val json = JSONObject(respText)
+                val apiKey = json.optString("apiKey").trim().removePrefix("Bearer ").removePrefix("bearer ").trim()
+                if (apiKey.isBlank()) {
+                    sendHtml("502 Bad Gateway", "Connection failed", "Kouzu did not return an API key.")
+                    return@withContext Result.failure(IllegalStateException("Kouzu did not return an API key."))
+                }
+                val userObj = json.optJSONObject("user")
+                val account = userObj?.optString("username")?.takeIf { it.isNotBlank() }
+                    ?: userObj?.optString("email")?.takeIf { it.isNotBlank() }
+                sendHtml("200 OK", "Connected to Kouzu", "Return to Lokal to start streaming lossless FLAC.")
+                return@withContext Result.success(apiKey to account)
+            }
+        }
+        Result.failure(IllegalStateException("Kouzu sign-in timed out."))
+    } finally {
+        runCatching { server.close() }
     }
 }

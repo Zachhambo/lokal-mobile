@@ -102,7 +102,7 @@ fun LinkDevicesScreen(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text("Devices & Link", style = MaterialTheme.typography.headlineLarge, color = palette.textPrimary)
-                    Text("Lokal Link v2 · Morneye Handoff", style = MaterialTheme.typography.bodyMedium, color = palette.textSecondary)
+                    Text("Lokal Link v2 · Mornye Handoff", style = MaterialTheme.typography.bodyMedium, color = palette.textSecondary)
                 }
                 Box(
                     modifier = Modifier

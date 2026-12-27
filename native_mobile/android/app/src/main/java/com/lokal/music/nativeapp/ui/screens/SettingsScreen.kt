@@ -106,10 +106,10 @@ enum class SettingsCategory(
         "accounts youtube music innertubex spotify lastfm listenbrainz scrobble link udp"
     ),
     ADDONS(
-        "Morneye add-ons",
+        "Mornye add-ons",
         "Sandboxed add-ons that find music from other sources",
         Icons.Default.Extension,
-        "morneye addon add-on extension plugin sflx provider source"
+        "mornye morneye addon add-on extension plugin sflx provider source"
     ),
     ABOUT(
         "About Lokal",
