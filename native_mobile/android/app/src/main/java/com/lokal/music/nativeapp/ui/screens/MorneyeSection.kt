@@ -84,12 +84,20 @@ fun MorneyeSection(controller: PlayerController) {
     }
 
     LaunchedEffect(tab) {
-        if (tab == 1 && catalogue.isEmpty() && !busy) {
-            busy = true
-            busyMessage = "Refreshing repositories…"
+        val stale = repos.any {
+            it.refreshedAt == null || (System.currentTimeMillis() - it.refreshedAt) > 6L * 60L * 60L * 1000L
+        }
+        if (tab == 1 && !busy && (catalogue.isEmpty() || stale)) {
+            val blocking = catalogue.isEmpty()
+            if (blocking) {
+                busy = true
+                busyMessage = "Refreshing repositories…"
+            }
             try { packages.refreshAllRepos() } catch (_: Throwable) {}
-            busy = false
-            busyMessage = null
+            if (blocking) {
+                busy = false
+                busyMessage = null
+            }
         }
     }
 

@@ -10,11 +10,17 @@ import com.lokal.music.nativeapp.core.LocalAudioArtFetcher
 import com.lokal.music.nativeapp.core.LokalCoreClient
 import com.lokal.music.nativeapp.core.LokalDiagnostics
 import com.lokal.music.nativeapp.morneye.MorneyePackages
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import java.io.File
 
 class LokalNativeApplication : Application(), ImageLoaderFactory {
     lateinit var core: LokalCoreClient
         private set
+
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     val morneye: MorneyePackages by lazy { MorneyePackages(applicationContext) }
 
@@ -30,6 +36,9 @@ class LokalNativeApplication : Application(), ImageLoaderFactory {
         } catch (t: Throwable) {
             LokalDiagnostics.error("Core", "Rust core init failed", t)
             throw t
+        }
+        appScope.launch {
+            runCatching { morneye.syncAndAutoUpdateIfStale() }
         }
     }
 

@@ -275,7 +275,7 @@ class MorneyeHost(
                 connectTimeout = 15_000
                 readTimeout = 30_000
                 headers.forEach { (k, v) -> setRequestProperty(k, v) }
-                if (headers.keys.none { it.equals("user-agent", true) }) setRequestProperty("User-Agent", "Lokal/$appVersion Morneye-compatible/5.3.0")
+                if (headers.keys.none { it.equals("user-agent", true) }) setRequestProperty("User-Agent", "Lokal/$appVersion Morneye-compatible/${MorneyePackages.currentCompatVersion()}")
                 if (!directMedia) {
                     cookieHeader(url.host)?.let { if (headers.keys.none { k -> k.equals("cookie", true) }) setRequestProperty("Cookie", it) }
                 }
@@ -344,7 +344,7 @@ class MorneyeHost(
                     readTimeout = 30_000
                     headers.forEach { (k, v) -> setRequestProperty(k, v) }
                     if (headers.keys.none { it.equals("user-agent", true) }) {
-                        setRequestProperty("User-Agent", "Lokal/$appVersion Morneye-compatible/5.3.0")
+                        setRequestProperty("User-Agent", "Lokal/$appVersion Morneye-compatible/${MorneyePackages.currentCompatVersion()}")
                     }
                 }
                 val status = conn.responseCode
@@ -643,7 +643,7 @@ class MorneyeHost(
                 requestMethod = currentMethod
                 headers.forEach { (k, v) -> setRequestProperty(k, v) }
                 cookieHeader(url.host)?.let { if (!headers.keys.any { k -> k.equals("cookie", true) }) setRequestProperty("Cookie", it) }
-                if (headers.keys.none { it.equals("user-agent", true) }) setRequestProperty("User-Agent", "Lokal/$appVersion Morneye-compatible/5.3.0")
+                if (headers.keys.none { it.equals("user-agent", true) }) setRequestProperty("User-Agent", "Lokal/$appVersion Morneye-compatible/${MorneyePackages.currentCompatVersion()}")
                 if (currentBody.isNotEmpty() && currentMethod != "GET" && currentMethod != "HEAD") {
                     doOutput = true
                     outputStream.use { it.write(currentBody.toByteArray(Charsets.UTF_8)) }
@@ -847,8 +847,8 @@ class MorneyeHost(
         fun keyBytes(v: Any?): ByteArray = if (v is JSONArray || v is JSONObject) bytesOf(v) else (v?.toString() ?: "").toByteArray(Charsets.UTF_8)
         return when (action) {
             "isDownloadCancelled", "isRequestCancelled" -> false
-            "appVersion" -> "5.3.0"
-            "appUserAgent" -> "Lokal/$appVersion Morneye-compatible/5.3.0"
+            "appVersion" -> MorneyePackages.currentCompatVersion()
+            "appUserAgent" -> "Lokal/$appVersion Morneye-compatible/${MorneyePackages.currentCompatVersion()}"
             "randomUserAgent" -> "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/130.0.0.0 Safari/537.36"
             "setDownloadStatus" -> true
             "getResolutionRemainingMs" -> 60_000

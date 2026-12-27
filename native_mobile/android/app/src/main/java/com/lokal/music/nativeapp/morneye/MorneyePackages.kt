@@ -138,6 +138,7 @@ class MorneyePackages(private val context: Context) {
     private val hosts = HashMap<String, MorneyeHost>()
     private val sessions = HashMap<String, MorneyeSignedSession>()
     private val runtimeLock = Mutex()
+    private val autoUpdateLock = Mutex()
 
     private val _addons = MutableStateFlow<List<MorneyeAddon>>(emptyList())
     val addons: StateFlow<List<MorneyeAddon>> = _addons.asStateFlow()
@@ -225,6 +226,16 @@ class MorneyePackages(private val context: Context) {
         } else {
             _repos.value = loaded
         }
+        syncCompatVersionFromRepos()
+    }
+
+    private fun syncCompatVersionFromRepos() {
+        for (repo in _repos.value) {
+            if (!repo.official) continue
+            for (entry in repo.entries) {
+                updateCompatVersionAtLeast(entry.optString("min_app_version").ifBlank { null })
+            }
+        }
     }
 
     private fun saveRepos() {
@@ -252,7 +263,7 @@ class MorneyePackages(private val context: Context) {
         for (repo in _repos.value) {
             for (entry in repo.entries) {
                 val id = entry.optString("id").ifBlank { entry.optString("name") }
-                val compat = compareVersions(entry.optString("min_app_version").ifBlank { null }, COMPAT_VERSION) <= 0
+                val compat = areRuntimeFeaturesSupported(entry.optJSONArray("requiredRuntimeFeatures"))
                 out += MorneyeCatalogueEntry(
                     repositoryId = repo.id,
                     raw = entry,
@@ -297,6 +308,29 @@ class MorneyePackages(private val context: Context) {
         for (repo in _repos.value) {
             try { refreshRepo(repo.id) } catch (_: Throwable) {}
         }
+        runCatching { autoUpdateInstalledAddons() }
+    }
+
+    suspend fun autoUpdateInstalledAddons(): Int = withContext(Dispatchers.IO) {
+        autoUpdateLock.withLock {
+            val candidates = _catalogue.value.filter {
+                it.installed != null && it.compatible && it.updateAvailable
+            }
+            var updated = 0
+            for (entry in candidates) {
+                val ok = runCatching { installFromRepo(entry.repositoryId, entry.id) }.isSuccess
+                if (ok) updated++
+            }
+            updated
+        }
+    }
+
+    suspend fun syncAndAutoUpdateIfStale(maxAgeMs: Long = 6L * 60L * 60L * 1000L) = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
+        val stale = _repos.value.any { it.refreshedAt == null || (now - it.refreshedAt) > maxAgeMs }
+        if (stale) {
+            refreshAllRepos()
+        }
     }
 
     suspend fun refreshRepo(id: String): List<MorneyeCatalogueEntry> = withContext(Dispatchers.IO) {
@@ -336,6 +370,7 @@ class MorneyePackages(private val context: Context) {
                 else it
             }
             saveRepos()
+            syncCompatVersionFromRepos()
             rebuildCatalogue()
         } catch (e: Throwable) {
             _repos.value = _repos.value.map {
@@ -375,7 +410,7 @@ class MorneyePackages(private val context: Context) {
                 instanceFollowRedirects = false
                 connectTimeout = 15_000
                 readTimeout = 30_000
-                setRequestProperty("User-Agent", "Lokal/$appVersion Morneye-compatible/$COMPAT_VERSION")
+                setRequestProperty("User-Agent", "Lokal/$appVersion Morneye-compatible/${currentCompatVersion()}")
             }
             val status = conn.responseCode
             if (status in 300..399 && conn.getHeaderField("Location") != null) {
@@ -969,9 +1004,7 @@ class MorneyePackages(private val context: Context) {
         if (types == null || !(types.contains("download_provider") || (types.contains("metadata_provider") && linkReader))) {
             throw MorneyePackageError("Only download-capable or playlist-link Morneye addons can be installed")
         }
-        if (compareVersions(json.optString("minAppVersion").ifBlank { null }, COMPAT_VERSION) > 0) {
-            throw MorneyePackageError("This addon requires Morneye compatibility ${json.optString("minAppVersion")}")
-        }
+        updateCompatVersionAtLeast(json.optString("minAppVersion").ifBlank { null })
         json.optJSONArray("requiredRuntimeFeatures")?.let { req ->
             for (i in 0 until req.length()) {
                 val match = Regex("^([A-Za-z]+)@(\\d+)$").find(req.optString(i))
@@ -997,13 +1030,37 @@ class MorneyePackages(private val context: Context) {
 
     companion object {
         const val OFFICIAL_REGISTRY_URL = "https://raw.githubusercontent.com/mornyeapp/Mornye-Extension/refs/heads/main/registry.json"
-        const val COMPAT_VERSION = "5.3.0"
+        const val BASE_COMPAT_VERSION = "5.6.0"
+        @Volatile
+        private var dynamicCompatVersion: String = BASE_COMPAT_VERSION
+        private val SEMVER_PREFIX_REGEX = Regex("""^\d+\.\d+\.\d+""")
+        private val FEATURE_REQ_REGEX = Regex("^([A-Za-z]+)@(\\d+)$")
         private val FEATURES = mapOf(
             "signedSession" to 3, "sessionRefresh" to 1, "sessionGrant" to 1, "globalAction" to 1,
             "webviewAuth" to 1, "downloadSegments" to 1, "patternedFileTransform" to 1,
             "preparedContext" to 1, "accountForms" to 1, "accountDownloadMode" to 1,
             "directMedia" to 1, "deferredPreview" to 1
         )
+
+        fun currentCompatVersion(): String = dynamicCompatVersion
+
+        fun updateCompatVersionAtLeast(candidate: String?) {
+            val clean = candidate?.trim()?.takeIf { SEMVER_PREFIX_REGEX.containsMatchIn(it) } ?: return
+            if (compareVersions(clean, dynamicCompatVersion) > 0) {
+                dynamicCompatVersion = clean
+            }
+        }
+
+        fun areRuntimeFeaturesSupported(req: JSONArray?): Boolean {
+            if (req == null) return true
+            for (i in 0 until req.length()) {
+                val match = FEATURE_REQ_REGEX.find(req.optString(i)) ?: return false
+                val have = FEATURES[match.groupValues[1]] ?: return false
+                val need = match.groupValues[2].toIntOrNull() ?: return false
+                if (have < need) return false
+            }
+            return true
+        }
 
         fun isPackageFileName(filename: String): Boolean =
             Regex("""\.(?:sflx|morneye-ext|spotiflac-ext)$""", RegexOption.IGNORE_CASE).containsMatchIn(filename)
