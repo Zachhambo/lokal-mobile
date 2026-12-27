@@ -137,7 +137,14 @@ class MainActivity : ComponentActivity() {
                 accentHex = accentHex,
                 renderingBudget = renderingBudget
             ) {
-                CompositionLocalProvider(LocalInvertTrackSwipe provides invertSwipe) {
+                val cfg = LocalConfiguration.current
+                val windowSpec = remember(cfg.screenWidthDp) {
+                    com.lokal.music.nativeapp.ui.theme.LokalWindowSpec.fromWidthDp(cfg.screenWidthDp)
+                }
+                CompositionLocalProvider(
+                    LocalInvertTrackSwipe provides invertSwipe,
+                    com.lokal.music.nativeapp.ui.theme.LocalLokalWindowSpec provides windowSpec
+                ) {
                     LokalNativeRoot(controller = controller)
                 }
             }

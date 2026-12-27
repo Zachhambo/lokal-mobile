@@ -294,17 +294,19 @@ class LokalCoreClient {
         eqEnabled: Boolean,
         playbackSpeed: Float,
         outputRoute: String = "Android Media3 / OS Mixer",
-        extraDspActive: Boolean = false
+        extraDspActive: Boolean = false,
+        osMixed: Boolean = true,
+        exclusiveHardwareTransport: Boolean = false
     ): SignalPathVerdict? {
         val payload = JSONObject()
             .put("platform", "Android")
-            .put("engine", "Media3 ExoPlayer")
+            .put("engine", if (!osMixed && exclusiveHardwareTransport) "Media3 ExoPlayer (Bit-Perfect USB Mixer)" else "Media3 ExoPlayer")
             .put("codec", track.codec)
             .put("sample_rate_hz", track.sampleRateHz ?: JSONObject.NULL)
             .put("bit_depth", track.bitDepth ?: JSONObject.NULL)
             .put("bitrate_kbps", track.bitrateKbps ?: JSONObject.NULL)
-            .put("os_mixed", true)
-            .put("exclusive_hardware_transport", false)
+            .put("os_mixed", osMixed)
+            .put("exclusive_hardware_transport", exclusiveHardwareTransport)
             .put("eq_enabled", eqEnabled)
             .put("dsp_enabled", eqEnabled || extraDspActive || kotlin.math.abs(playbackSpeed - 1.0f) > 0.005f)
             .put("playback_speed", playbackSpeed.toDouble())

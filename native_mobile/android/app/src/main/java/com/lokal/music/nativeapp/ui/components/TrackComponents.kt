@@ -64,7 +64,7 @@ fun TrackArtwork(
     val density = LocalDensity.current
     val tint = remember(seed, palette.accent) { ambientColorForSeed(seed, palette.accent) }
     val shape = RoundedCornerShape(cornerRadius)
-    val px = remember(size, density) { with(density) { size.roundToPx().coerceIn(96, 512) } }
+    val px = remember(size, density) { with(density) { size.roundToPx().coerceIn(96, 1024) } }
     val request = remember(artworkUri, px, context) {
         if (artworkUri.isNullOrBlank()) null
         else ImageRequest.Builder(context)
@@ -128,8 +128,8 @@ fun ResponsiveTrackArtwork(
         else ImageRequest.Builder(context)
             .data(artworkUri)
             .size(Size(1024, 1024))
-            .memoryCacheKey(artworkUri)
-            .diskCacheKey(artworkUri)
+            .memoryCacheKey("$artworkUri@full")
+            .diskCacheKey("$artworkUri@full")
             .crossfade(false)
             .build()
     }
@@ -361,24 +361,24 @@ fun TrackRow(
             )
         }
 
-        IconButton(onClick = onToggleLike, modifier = Modifier.size(34.dp)) {
+        IconButton(onClick = onToggleLike, modifier = Modifier.size(48.dp)) {
             Icon(
                 imageVector = if (track.liked) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
-                contentDescription = "Like",
+                contentDescription = if (track.liked) "Unlike track" else "Like track",
                 tint = if (track.liked) palette.accent else palette.textMuted,
                 modifier = Modifier
-                    .size(17.dp)
+                    .size(18.dp)
                     .scale(heartScale)
             )
         }
 
         Box {
-            IconButton(onClick = { menuExpanded = true }, modifier = Modifier.size(32.dp)) {
+            IconButton(onClick = { menuExpanded = true }, modifier = Modifier.size(48.dp)) {
                 Icon(
                     imageVector = Icons.Default.MoreHoriz,
-                    contentDescription = "More actions",
+                    contentDescription = "More actions for ${track.title}",
                     tint = palette.textSecondary,
-                    modifier = Modifier.size(18.dp)
+                    modifier = Modifier.size(20.dp)
                 )
             }
             DropdownMenu(

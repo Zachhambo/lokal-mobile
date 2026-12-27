@@ -700,13 +700,13 @@ fun MobileFloatingMiniPlayer(
             val queueReveal = (1f - DockEaseInOutCubic.transform(((t - 0.18f) / 0.70f).coerceIn(0f, 1f))).coerceIn(0f, 1f)
             IconButton(
                 onClick = onTogglePlayPause,
-                modifier = Modifier.size(lerpDp(38.dp, 34.dp, t))
+                modifier = Modifier.size(lerpDp(44.dp, 40.dp, t))
             ) {
                 Icon(
                     imageVector = if (state.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                    contentDescription = "Play/Pause",
+                    contentDescription = if (state.isPlaying) "Pause" else "Play",
                     tint = palette.textPrimary,
-                    modifier = Modifier.size(lerpDp(29.dp, 24.dp, t))
+                    modifier = Modifier.size(lerpDp(28.dp, 24.dp, t))
                 )
             }
             if (nextReveal > 0.02f) {
@@ -714,13 +714,13 @@ fun MobileFloatingMiniPlayer(
                     onClick = onNext,
                     enabled = nextReveal >= 0.85f,
                     modifier = Modifier
-                        .width(36.dp * nextReveal)
-                        .height(36.dp)
+                        .width(44.dp * nextReveal)
+                        .height(44.dp)
                         .alpha(nextReveal)
                 ) {
                     Icon(
                         imageVector = Icons.Default.SkipNext,
-                        contentDescription = "Next",
+                        contentDescription = "Next track",
                         tint = palette.textPrimary,
                         modifier = Modifier.size(24.dp)
                     )
@@ -731,13 +731,13 @@ fun MobileFloatingMiniPlayer(
                     onClick = onOpenQueue,
                     enabled = queueReveal >= 0.85f,
                     modifier = Modifier
-                        .width(36.dp * queueReveal)
-                        .height(36.dp)
+                        .width(44.dp * queueReveal)
+                        .height(44.dp)
                         .alpha(queueReveal)
                 ) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.QueueMusic,
-                        contentDescription = "Queue",
+                        contentDescription = "Open queue",
                         tint = palette.textPrimary,
                         modifier = Modifier.size(22.dp)
                     )
@@ -1006,20 +1006,20 @@ fun TabletFloatingPlayerBar(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    IconButton(onClick = { onToggleLike(track.id) }, modifier = Modifier.size(38.dp)) {
+                    IconButton(onClick = { onToggleLike(track.id) }, modifier = Modifier.size(44.dp)) {
                         Icon(
                             imageVector = if (track.liked) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
-                            contentDescription = "Like",
+                            contentDescription = if (track.liked) "Unlike track" else "Like track",
                             tint = if (track.liked) palette.accent else palette.textSecondary,
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier.size(20.dp)
                         )
                     }
-                    IconButton(onClick = onPrev, modifier = Modifier.size(38.dp)) {
-                        Icon(Icons.Default.SkipPrevious, "Previous", tint = palette.textPrimary, modifier = Modifier.size(22.dp))
+                    IconButton(onClick = onPrev, modifier = Modifier.size(44.dp)) {
+                        Icon(Icons.Default.SkipPrevious, "Previous track", tint = palette.textPrimary, modifier = Modifier.size(24.dp))
                     }
                     Box(
                         modifier = Modifier
-                            .size(44.dp)
+                            .size(48.dp)
                             .clip(CircleShape)
                             .background(palette.accent)
                             .clickable(onClick = onTogglePlayPause),
@@ -1027,16 +1027,16 @@ fun TabletFloatingPlayerBar(
                     ) {
                         Icon(
                             imageVector = if (state.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                            contentDescription = "Play/Pause",
+                            contentDescription = if (state.isPlaying) "Pause" else "Play",
                             tint = palette.onAccent,
-                            modifier = Modifier.size(22.dp)
+                            modifier = Modifier.size(24.dp)
                         )
                     }
-                    IconButton(onClick = onNext, modifier = Modifier.size(38.dp)) {
-                        Icon(Icons.Default.SkipNext, "Next", tint = palette.textPrimary, modifier = Modifier.size(22.dp))
+                    IconButton(onClick = onNext, modifier = Modifier.size(44.dp)) {
+                        Icon(Icons.Default.SkipNext, "Next track", tint = palette.textPrimary, modifier = Modifier.size(24.dp))
                     }
-                    IconButton(onClick = onOpenFullPlayer, modifier = Modifier.size(38.dp)) {
-                        Icon(Icons.Default.OpenInFull, "Expand", tint = palette.textSecondary, modifier = Modifier.size(17.dp))
+                    IconButton(onClick = onOpenFullPlayer, modifier = Modifier.size(44.dp)) {
+                        Icon(Icons.Default.OpenInFull, "Expand full player", tint = palette.textSecondary, modifier = Modifier.size(18.dp))
                     }
                 }
             }

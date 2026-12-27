@@ -59,6 +59,21 @@ final class AudioEngine: NSObject, AVPlayerItemMetadataOutputPushDelegate {
         }
     }
 
+    /// Requests CoreAudio hardware sample-rate matching when a USB DAC is attached and speed == 1.0x.
+    /// Honest note: CoreAudio always owns the graph on iOS, so this improves matching without claiming bit-perfect exclusivity.
+    func applyPreferredSampleRateIfUsb(sampleRateHz: Int?) {
+        let session = AVAudioSession.sharedInstance()
+        let isUsb = session.currentRoute.outputs.contains { $0.portType == .usbAudio }
+        guard isUsb, abs(currentPlaybackSpeed - 1.0) < 0.005, let hz = sampleRateHz, hz >= 44100 else {
+            return
+        }
+        try? session.setPreferredSampleRate(Double(hz))
+    }
+
+    func actualOutputSampleRateHz() -> Double {
+        AVAudioSession.sharedInstance().sampleRate
+    }
+
     private func configureRemoteCommands() {
         let center = MPRemoteCommandCenter.shared()
         center.playCommand.isEnabled = true

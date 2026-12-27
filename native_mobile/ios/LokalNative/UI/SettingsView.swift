@@ -1,5 +1,18 @@
 import SwiftUI
 import UIKit
+import AVKit
+
+private struct AudioRoutePickerButton: UIViewRepresentable {
+    func makeUIView(context: Context) -> AVRoutePickerView {
+        let picker = AVRoutePickerView()
+        picker.tintColor = .white
+        picker.activeTintColor = UIColor(red: 0.91, green: 1.0, blue: 0.34, alpha: 1.0)
+        picker.prioritizesVideoDevices = false
+        return picker
+    }
+
+    func updateUIView(_ uiView: AVRoutePickerView, context: Context) {}
+}
 
 private struct ExportedLogFile: Identifiable {
     let id = UUID()
@@ -491,6 +504,23 @@ struct SettingsView: View {
                             scan: app.videoBatchScan,
                             accent: accent
                         ) { app.startOrCancelVideoBatchScan() }
+                    }
+
+                    Divider().background(Color.white.opacity(0.08))
+
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Audio Output & USB DAC")
+                                .font(.system(size: 15, weight: .semibold))
+                                .foregroundColor(.white)
+                            Text("Route to AirPlay, Bluetooth, or USB DAC (CoreAudio sample-rate matching)")
+                                .font(.system(size: 11))
+                                .foregroundColor(.gray)
+                        }
+                        Spacer()
+                        AudioRoutePickerButton()
+                            .frame(width: 44, height: 44)
+                            .accessibilityLabel("Choose audio output device")
                     }
 
                     Divider().background(Color.white.opacity(0.08))

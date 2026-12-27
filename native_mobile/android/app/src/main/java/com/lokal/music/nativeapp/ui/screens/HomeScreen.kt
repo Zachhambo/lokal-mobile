@@ -238,18 +238,25 @@ fun HomeScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(44.dp)
+                        .height(48.dp)
                 ) {
-                    Image(
-                        painter = painterResource(id = R.drawable.lokal_icon),
-                        contentDescription = "Lokal",
-                        contentScale = ContentScale.Crop,
+                    Box(
                         modifier = Modifier
                             .align(Alignment.CenterStart)
-                            .size(32.dp)
+                            .size(48.dp)
                             .clip(RoundedCornerShape(LokalRadius.Sm))
-                            .clickable { onOpenSettings(SettingsCategory.APPEARANCE) }
-                    )
+                            .clickable { onOpenSettings(SettingsCategory.APPEARANCE) },
+                        contentAlignment = Alignment.CenterStart
+                    ) {
+                        Image(
+                            painter = painterResource(id = R.drawable.lokal_icon),
+                            contentDescription = "Lokal settings",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .size(32.dp)
+                                .clip(RoundedCornerShape(LokalRadius.Sm))
+                        )
+                    }
 
                     Box(modifier = Modifier.align(Alignment.Center)) {
                         LokalHomeModePill(

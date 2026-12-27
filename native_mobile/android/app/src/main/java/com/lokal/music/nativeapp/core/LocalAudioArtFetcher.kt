@@ -52,10 +52,13 @@ class LocalAudioArtFetcher(
         val bucket = when {
             rawPx <= 256 -> 256
             rawPx <= 512 -> 512
-            else -> 1024
+            else -> 1440
         }
         val uriStr = uri.toString()
-        val thumbDir = File(context.cacheDir, "local_art_thumbs").apply { mkdirs() }
+        val cleanUri = if (uri.query != null) uri.buildUpon().clearQuery().build() else uri
+        val legacyDir = File(context.cacheDir, "local_art_thumbs")
+        if (legacyDir.exists()) runCatching { legacyDir.deleteRecursively() }
+        val thumbDir = File(context.cacheDir, "local_art_thumbs_v2").apply { mkdirs() }
         val hash = sha256Hex(uriStr)
         val thumbFile = File(thumbDir, "${hash}_$bucket.jpg")
 
@@ -85,33 +88,39 @@ class LocalAudioArtFetcher(
                 }
             }
 
-            // Tier 1: API 29+ ContentResolver.loadThumbnail(uri)
-            val fromUriThumb = loadThumbnailSafe(uri, bucket)
-            if (fromUriThumb != null) return@withPermit fromUriThumb
-
-            // Tier 2: openInputStream(uri) downsampled decode
-            val fromStream = decodeFromStream(uri, bucket)
-            if (fromStream != null) return@withPermit fromStream
-
-            // Tier 3 & 4: resolve track URI (when given /audio/albumart/<id>) and try loadThumbnail + embeddedPicture
-            val path = uri.path.orEmpty()
+            // Resolve underlying track URI (per-track /audio/media/<id> or legacy /audio/albumart/<id>).
+            val path = cleanUri.path.orEmpty()
             val trackUri: Uri? = when {
+                path.contains("/audio/media/") -> cleanUri
                 path.contains("/audio/albumart/") -> {
-                    val albumId = uri.lastPathSegment?.toLongOrNull()
+                    val albumId = cleanUri.lastPathSegment?.toLongOrNull()
                     if (albumId != null) findFirstTrackUriForAlbum(albumId) else null
                 }
-                path.contains("/audio/media/") -> uri
                 else -> null
             }
 
+            // Tier 1 (Highest Quality): full-resolution embedded FLAC/ID3/MP4 cover art FIRST.
+            // MediaStore albumart/<id> thumbnails are often blurry ~256–320px JPEGs and collide across albums.
             if (trackUri != null) {
-                if (trackUri != uri) {
-                    val fromTrackThumb = loadThumbnailSafe(trackUri, bucket)
-                    if (fromTrackThumb != null) return@withPermit fromTrackThumb
-                }
                 val fromEmbedded = decodeEmbeddedPicture(trackUri, bucket)
                 if (fromEmbedded != null) return@withPermit fromEmbedded
+
+                // Tier 1.5 (Issue #691): non-embedded album cover art in the track's folder (.jpg/.jpeg/.png/.webp).
+                val fromFolder = decodeFolderCover(trackUri, bucket)
+                if (fromFolder != null) return@withPermit fromFolder
             }
+
+            // Tier 2: API 29+ ContentResolver.loadThumbnail(trackUri or cleanUri)
+            if (trackUri != null) {
+                val fromTrackThumb = loadThumbnailSafe(trackUri, bucket)
+                if (fromTrackThumb != null) return@withPermit fromTrackThumb
+            }
+            val fromUriThumb = loadThumbnailSafe(cleanUri, bucket)
+            if (fromUriThumb != null) return@withPermit fromUriThumb
+
+            // Tier 3: openInputStream(cleanUri) downsampled decode
+            val fromStream = decodeFromStream(cleanUri, bucket)
+            if (fromStream != null) return@withPermit fromStream
 
             null
         }
@@ -183,6 +192,36 @@ class LocalAudioArtFetcher(
         }
     }
 
+    @Suppress("DEPRECATION")
+    private fun decodeFolderCover(trackUri: Uri, maxDim: Int): Bitmap? {
+        return runCatching {
+            val dataPath = context.contentResolver.query(
+                trackUri,
+                arrayOf(MediaStore.Audio.Media.DATA),
+                null,
+                null,
+                null
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) cursor.getString(0) else null
+            } ?: return@runCatching null
+
+            val parent = File(dataPath).parentFile ?: return@runCatching null
+            if (!parent.isDirectory || !parent.canRead()) return@runCatching null
+            val imageExts = setOf("jpg", "jpeg", "png", "webp")
+            val files = parent.listFiles { f ->
+                f.isFile && f.length() in 1024L..(16L * 1024L * 1024L) &&
+                    f.extension.lowercase() in imageExts
+            }?.takeIf { it.isNotEmpty() } ?: return@runCatching null
+
+            val priorityNames = listOf("cover", "folder", "front", "album", "artwork")
+            val preferred = priorityNames.firstNotNullOfOrNull { stem ->
+                files.firstOrNull { it.nameWithoutExtension.equals(stem, ignoreCase = true) }
+            } ?: files.sortedBy { it.name.lowercase() }.firstOrNull() ?: return@runCatching null
+
+            decodeSampledBytes(preferred.readBytes(), maxDim)
+        }.getOrNull()
+    }
+
     private fun decodeSampledBytes(bytes: ByteArray, maxDim: Int): Bitmap? {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
@@ -210,7 +249,7 @@ class LocalAudioArtFetcher(
         runCatching {
             val tmp = File(target.parentFile, "${target.name}.tmp")
             FileOutputStream(tmp).use { out ->
-                bitmap.compress(Bitmap.CompressFormat.JPEG, 88, out)
+                bitmap.compress(Bitmap.CompressFormat.JPEG, 94, out)
             }
             if (!tmp.renameTo(target)) {
                 tmp.copyTo(target, overwrite = true)

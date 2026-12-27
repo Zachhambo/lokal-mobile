@@ -917,22 +917,51 @@ class MorneyePackages(private val context: Context) {
         return results
     }
 
+    private fun upgradeArtworkUrl(raw: String): String {
+        var u = raw.trim()
+        // Apple / iTunes artwork thumbnails
+        u = u.replace(Regex("""/\d{2,3}x\d{2,3}(bb|cc|sr)?\."""), "/1200x1200bb.")
+        // Amazon Music thumbnails (._SL120_., ._SX120_., ._SS120_., ._SR120,120_.)
+        u = u.replace(Regex("""\._S[XYLSR]\d+(?:,\d+)?_"""), "._SL1200_")
+        return u
+    }
+
+    private fun bestImageFromArray(arr: JSONArray): String? {
+        var bestUrl: String? = null
+        var bestArea = -1L
+        for (i in 0 until arr.length()) {
+            val item = arr.opt(i)
+            val url: String?
+            val area: Long
+            if (item is JSONObject) {
+                url = item.optString("url").takeIf { it.startsWith("http") }
+                val w = item.optLong("width", 0L).coerceAtLeast(0L)
+                val h = item.optLong("height", 0L).coerceAtLeast(0L)
+                area = if (w > 0 && h > 0) w * h else maxOf(w, h)
+            } else {
+                url = item?.toString()?.takeIf { it.startsWith("http") }
+                area = 0L
+            }
+            if (url != null && (bestUrl == null || area > bestArea)) {
+                bestUrl = url
+                bestArea = area
+            }
+        }
+        return bestUrl?.let(::upgradeArtworkUrl)
+    }
+
     private fun artwork(track: JSONObject): String? {
         for (key in listOf("images", "image", "cover_art", "cover_url", "coverUrl", "artwork_url", "artworkUrl", "thumbnail", "album_art", "albumArt")) {
             when (val v = track.opt(key)) {
-                is String -> if (v.startsWith("http")) return v
-                is JSONArray -> for (i in 0 until v.length()) {
-                    val item = v.opt(i)
-                    val url = if (item is JSONObject) item.optString("url") else item?.toString()
-                    if (url != null && url.startsWith("http")) return url
-                }
+                is String -> if (v.startsWith("http")) return upgradeArtworkUrl(v)
+                is JSONArray -> bestImageFromArray(v)?.let { return it }
             }
         }
         (track.opt("album") as? JSONObject)?.let { album ->
             for (key in listOf("images", "image", "cover_art", "cover_url")) {
                 when (val v = album.opt(key)) {
-                    is String -> if (v.startsWith("http")) return v
-                    is JSONArray -> if (v.length() > 0) (v.opt(0) as? JSONObject)?.optString("url")?.takeIf { it.startsWith("http") }?.let { return it }
+                    is String -> if (v.startsWith("http")) return upgradeArtworkUrl(v)
+                    is JSONArray -> bestImageFromArray(v)?.let { return it }
                 }
             }
         }

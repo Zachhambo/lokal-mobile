@@ -67,6 +67,73 @@ val DMMonoFontFamily = FontFamily(
 )
 
 /**
+ * Strict 4 dp / 8 dp spacing scale (Microsoft Fluent 2 / Atlassian / IBM Carbon rhythm,
+ * Apple HIG layout hierarchy, Material 3 responsive insets). Never mix off-grid spacing values.
+ */
+object LokalSpace {
+    val Xxs = 4.dp
+    val Xs = 8.dp
+    val Sm = 12.dp
+    val Md = 16.dp
+    val Lg = 20.dp
+    val Xl = 24.dp
+    val Xxl = 32.dp
+    val Xxxl = 48.dp
+
+    // Layout tokens
+    val ScreenHorizontal = 16.dp
+    val ScreenHorizontalTablet = 24.dp
+    val CardPadding = 16.dp
+    val SectionGap = 24.dp
+    val ItemGap = 12.dp
+    val DockBottomInset = 176.dp
+    val TouchTarget = 48.dp
+    val HeaderHeight = 48.dp
+    val MaxContentWidth = 960.dp
+}
+
+/**
+ * Semantic Apple HIG-based typography scale (with explicit lineHeight, weight, letterSpacing).
+ * Replaces ad-hoc raw `.sp` literals across screens while preserving Dynamic Type scaling.
+ */
+object LokalTypography {
+    val LargeTitle = TextStyle(fontFamily = CalSansFontFamily, fontSize = 32.sp, lineHeight = 38.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.6).sp)
+    val Title1 = TextStyle(fontFamily = CalSansFontFamily, fontSize = 28.sp, lineHeight = 34.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.5).sp)
+    val Title2 = TextStyle(fontFamily = CalSansFontFamily, fontSize = 22.sp, lineHeight = 28.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.3).sp)
+    val Title3 = TextStyle(fontFamily = CalSansFontFamily, fontSize = 18.sp, lineHeight = 24.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.2).sp)
+    val Headline = TextStyle(fontSize = 16.sp, lineHeight = 22.sp, fontWeight = FontWeight.SemiBold)
+    val Body = TextStyle(fontSize = 15.sp, lineHeight = 20.sp, fontWeight = FontWeight.Normal)
+    val Subheadline = TextStyle(fontSize = 13.sp, lineHeight = 18.sp, fontWeight = FontWeight.Medium)
+    val Footnote = TextStyle(fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.Normal)
+    val Caption = TextStyle(fontFamily = DMMonoFontFamily, fontSize = 11.sp, lineHeight = 14.sp, fontWeight = FontWeight.Medium, fontFeatureSettings = "tnum")
+    val Micro = TextStyle(fontFamily = DMMonoFontFamily, fontSize = 10.sp, lineHeight = 12.sp, fontWeight = FontWeight.Medium, letterSpacing = 0.5.sp, fontFeatureSettings = "tnum")
+}
+
+/**
+ * Single responsive window size class (Material 3 / Apple HIG / Ant 24-col inspired breakpoints).
+ * Screens consume this instead of inventing conflicting local `screenWidthDp` checks.
+ */
+enum class LokalSizeClass { COMPACT, MEDIUM, EXPANDED }
+
+data class LokalWindowSpec(
+    val sizeClass: LokalSizeClass = LokalSizeClass.COMPACT,
+    val isTablet: Boolean = false,
+    val screenHorizontal: Dp = LokalSpace.ScreenHorizontal,
+    val gridColumns: Int = 2,
+    val maxContentWidth: Dp = LokalSpace.MaxContentWidth
+) {
+    companion object {
+        fun fromWidthDp(widthDp: Int): LokalWindowSpec = when {
+            widthDp >= 840 -> LokalWindowSpec(LokalSizeClass.EXPANDED, true, LokalSpace.ScreenHorizontalTablet, 4)
+            widthDp >= 600 -> LokalWindowSpec(LokalSizeClass.MEDIUM, true, LokalSpace.ScreenHorizontalTablet, 3)
+            else -> LokalWindowSpec(LokalSizeClass.COMPACT, false, LokalSpace.ScreenHorizontal, 2)
+        }
+    }
+}
+
+val LocalLokalWindowSpec = staticCompositionLocalOf { LokalWindowSpec() }
+
+/**
  * One type scale for the whole app. Screens reference these instead of raw sp literals so a
  * size change happens in one place. (Line height stays with the call site / theme styles.)
  */
@@ -84,13 +151,14 @@ object LokalType {
     val Hero = 32.sp
 }
 
-/** One corner-radius scale (plus 2 dp for hairline bars). */
+/** One corner-radius scale (strict 4 dp steps). */
 object LokalRadius {
     val Xs = 4.dp
     val Sm = 8.dp
     val Md = 12.dp
     val Lg = 16.dp
     val Xl = 20.dp
+    val Xxl = 24.dp
     val Sheet = 28.dp
 }
 
@@ -295,7 +363,7 @@ fun LokalNativeTheme(
  */
 @Composable
 fun Modifier.lokalSurface(
-    cornerRadius: Dp = 16.dp,
+    cornerRadius: Dp = LokalRadius.Lg,
     highlightAccent: Boolean = false,
     accentOverride: Color? = null
 ): Modifier {
@@ -313,7 +381,7 @@ fun Modifier.lokalSurface(
 }
 
 @Composable
-fun Modifier.lokalSurface2(cornerRadius: Dp = 14.dp): Modifier {
+fun Modifier.lokalSurface2(cornerRadius: Dp = LokalRadius.Md): Modifier {
     val palette = LocalLokalPalette.current
     val shape = RoundedCornerShape(cornerRadius)
     return this
@@ -325,7 +393,7 @@ fun Modifier.lokalSurface2(cornerRadius: Dp = 14.dp): Modifier {
 /** Backwards-compatible alias used across existing screens. */
 @Composable
 fun Modifier.obsidianCard(
-    cornerRadius: Dp = 18.dp,
+    cornerRadius: Dp = LokalRadius.Lg,
     highlightAccent: Boolean = false,
     accentOverride: Color? = null
 ): Modifier = lokalSurface(
@@ -341,7 +409,7 @@ fun Modifier.obsidianCard(
  */
 @Composable
 fun Modifier.lokalGlass(
-    cornerRadius: Dp = 24.dp,
+    cornerRadius: Dp = LokalRadius.Xxl,
     strong: Boolean = false,
     highlightColor: Color? = null,
     /** When set (and the rendering budget is Full) the content behind is genuinely blurred. */

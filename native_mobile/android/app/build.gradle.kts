@@ -12,8 +12,8 @@ android {
         applicationId = "com.lokalkonnekt.konnekted2"
         minSdk = 26
         targetSdk = 35
-        versionCode = 220000013
-        versionName = "10.0.12"
+        versionCode = 220000014
+        versionName = "10.0.13"
 
         ndk {
             abiFilters += listOf("arm64-v8a")
@@ -105,6 +105,7 @@ dependencies {
     implementation("androidx.media3:media3-exoplayer-dash:1.5.1")
     implementation("androidx.media3:media3-session:1.5.1")
     implementation("androidx.media3:media3-common:1.5.1")
+    implementation("androidx.media3:media3-datasource-okhttp:1.5.1")
     implementation("androidx.media3:media3-ui:1.5.1")
 
     // Native InnerTubeX YouTube stream resolver (with automatic YouTube IFrame fallback)

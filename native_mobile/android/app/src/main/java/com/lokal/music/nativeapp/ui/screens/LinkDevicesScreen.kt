@@ -90,7 +90,7 @@ fun LinkDevicesScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(palette.obsidianBg),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 180.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 176.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         // Header + Discovery Toggle

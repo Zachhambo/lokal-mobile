@@ -157,7 +157,7 @@ fun AppleCoverFlow(
     val systemReduced = LocalReducedMotion.current
     val isPerf = palette.renderingBudget != RenderingBudget.FULL
     val reduced = systemReduced || isPerf
-    val isTablet = config.screenWidthDp >= 768
+    val isTablet = com.lokal.music.nativeapp.ui.theme.LocalLokalWindowSpec.current.isTablet || config.screenWidthDp >= 600
 
     val lastIndex = max(0, albums.lastIndex)
     val initialCenter = if (initialIndex in albums.indices) initialIndex else (albums.size / 2).coerceIn(0, lastIndex)

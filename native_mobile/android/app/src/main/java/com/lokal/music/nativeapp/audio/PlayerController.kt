@@ -145,6 +145,7 @@ data class LokalUiState(
     val perSongDisabledMotionIds: Set<String> = emptySet(),
     val librarySortOrder: LibrarySortOrder = LibrarySortOrder.MOST_RECENT,
     val minTrackDurationSec: Int = 30,
+    val customMusicFolders: List<String> = emptyList(),
     val lyricsBatchScan: MediaBatchScanState = MediaBatchScanState(),
     val motionBatchScan: MediaBatchScanState = MediaBatchScanState(),
     val videoBatchScan: MediaBatchScanState = MediaBatchScanState(),
@@ -155,11 +156,27 @@ data class LokalUiState(
     val activeRadioStationName: String? = null,
     val activeRadioStationIcon: String? = null,
     val crossfadeSec: Int = 0,
+    val crossfadeCurve: String = "equal_power",
     val gapless: Boolean = true,
     val skipSilence: Boolean = false,
     val replayGain: Boolean = false,
+    val replayGainMode: String = "off",
+    val replayGainPreampDb: Float = 0f,
+    val replayGainPreventClipping: Boolean = true,
+    val duckOnInterruption: Boolean = true,
     val qualityCeiling: String = "Hi-Res",
     val ecoDataMode: Boolean = false,
+    // Bit-Perfect USB DAC & Connection Behavior (1:1 Flutter parity)
+    val bitPerfectUsbEnabled: Boolean = false,
+    val autoEngageUsbDac: Boolean = true,
+    val pauseOnUsbAttach: Boolean = false,
+    val pauseOnUsbDetach: Boolean = true,
+    val motionArtDuringBitPerfect: Boolean = false,
+    val pauseOnBtDisconnect: Boolean = true,
+    val resumeOnBtReconnect: Boolean = false,
+    val bitPerfectVerified: Boolean = false,
+    val bitPerfectStatusDetail: String = "Android OS mixer",
+    val usbDacDevices: List<UsbDacInfo> = emptyList(),
     val linkAutoDiscovery: Boolean = false,
     val rotatingCd: Boolean = false,
     val hiddenShelves: Set<String> = emptySet(),
@@ -263,13 +280,63 @@ class PlayerController(
     private val pendingRadioRowLookups = java.util.Collections.synchronizedSet(HashSet<String>())
     private val pendingPortraitLookups = java.util.Collections.synchronizedSet(HashSet<String>())
     private val audioManager: AudioManager? = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+    private val usbBitPerfect = UsbBitPerfectController(context) { reason ->
+        _state.update { it.copy(bitPerfectVerified = false, bitPerfectStatusDetail = reason) }
+        _state.value.currentTrack?.let { updateSignalPath(it) }
+    }
     private val audioDeviceCallback = object : AudioDeviceCallback() {
         override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
+            val prevRoute = _state.value.activeOutputRouteType
             refreshOutputDevice()
+            refreshUsbDacDevices()
+            val addedUsb = addedDevices?.any {
+                it.type == AudioDeviceInfo.TYPE_USB_DEVICE ||
+                    it.type == AudioDeviceInfo.TYPE_USB_HEADSET
+            } == true
+            val addedBt = addedDevices?.any {
+                it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+                    it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
+            } == true
+            val st = _state.value
+            if (addedUsb) {
+                if (st.pauseOnUsbAttach && st.isPlaying) {
+                    mediaController?.pause()
+                }
+                if (st.autoEngageUsbDac && !st.bitPerfectUsbEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                    setBitPerfectUsbEnabled(true)
+                } else {
+                    st.currentTrack?.let { updateSignalPath(it) }
+                }
+            } else if (addedBt && prevRoute != OutputRouteType.BLUETOOTH_HEADPHONES && prevRoute != OutputRouteType.BLUETOOTH_SPEAKER) {
+                if (st.resumeOnBtReconnect && st.currentTrack != null && !st.isPlaying) {
+                    mediaController?.play()
+                }
+            }
         }
 
         override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) {
+            val removedUsb = removedDevices?.any {
+                it.type == AudioDeviceInfo.TYPE_USB_DEVICE ||
+                    it.type == AudioDeviceInfo.TYPE_USB_HEADSET
+            } == true
+            val removedBt = removedDevices?.any {
+                it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+                    it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
+            } == true
             refreshOutputDevice()
+            refreshUsbDacDevices()
+            val st = _state.value
+            if (removedUsb) {
+                usbBitPerfect.clear()
+                _state.update { it.copy(bitPerfectVerified = false, bitPerfectStatusDetail = "No USB DAC connected") }
+                if (st.pauseOnUsbDetach && st.isPlaying) {
+                    mediaController?.pause()
+                }
+                st.currentTrack?.let { updateSignalPath(it) }
+            }
+            if (removedBt && st.pauseOnBtDisconnect && st.isPlaying) {
+                mediaController?.pause()
+            }
         }
     }
     private var sleepTimerJob: Job? = null
@@ -455,9 +522,24 @@ class PlayerController(
             val atmosCaps = LokalAtmos.capabilities()
             val savedAtmosWidth = core.getSetting("atmos_width")?.toIntOrNull()?.coerceIn(10, 100) ?: 65
             val savedCrossfade = core.getSetting("crossfade_sec")?.toIntOrNull()?.coerceIn(0, 12) ?: 0
+            val savedCrossfadeCurve = core.getSetting("crossfade_curve") ?: "equal_power"
             val savedGapless = core.getSetting("gapless") != "false"
             val savedSkipSilence = core.getSetting("skip_silence") == "true"
-            val savedReplayGain = core.getSetting("replay_gain") == "true"
+            val savedReplayGainMode = core.getSetting("replay_gain_mode")
+                ?: if (core.getSetting("replay_gain") == "true") "track" else "off"
+            val savedReplayGain = savedReplayGainMode != "off"
+            val savedReplayGainPreamp = core.getSetting("replay_gain_preamp_db")?.toFloatOrNull()?.coerceIn(-18f, 18f) ?: 0f
+            val savedReplayGainClipping = core.getSetting("replay_gain_prevent_clipping") != "false"
+            val savedDuck = core.getSetting("duck_on_interruption") != "false"
+            val savedBitPerfectUsb = core.getSetting("uac2_bit_perfect_enabled") == "true"
+            val savedAutoEngageUsb = core.getSetting("uac2_auto_engage_usb_dac") != "false"
+            val savedPauseUsbAttach = core.getSetting("pause_on_usb_attach") == "true"
+            val savedPauseUsbDetach = core.getSetting("pause_on_usb_detach") != "false"
+            val savedMotionInBp = core.getSetting("motion_art_during_bit_perfect") == "true"
+            val savedPauseBtDisconnect = core.getSetting("pause_on_bt_disconnect") != "false"
+            val savedResumeBtReconnect = core.getSetting("resume_on_bt_reconnect") == "true"
+            val detectedDacs = usbBitPerfect.enumerateUsbDacs()
+            AudioEngineService.setSkipSilence(savedSkipSilence && !savedBitPerfectUsb)
             val savedQualityCeiling = core.getSetting("quality_ceiling") ?: "Hi-Res"
             val savedEcoData = core.getSetting("eco_data_mode") == "true"
             val savedPrioritizeSyllable = core.getSetting("prioritize_syllable_lyrics") != "false"
@@ -500,6 +582,12 @@ class PlayerController(
             val savedMotionSpFirst = core.getSetting("motion_spotify_first") == "true"
             val savedLibrarySort = LibrarySortOrder.fromId(core.getSetting("library_sort_order"))
             val savedMinTrackDurationSec = core.getSetting("min_track_duration_sec")?.toIntOrNull()?.coerceAtLeast(0) ?: 30
+            val savedCustomFolders = core.getSetting("custom_music_folders")
+                ?.split("\n")
+                ?.map { it.replace('\\', '/').trim().trim('/') }
+                ?.filter { it.isNotEmpty() }
+                ?.distinct()
+                ?: emptyList()
             val invertSwipe = core.getSetting("swipe_queue_directions_reversed") == "true"
             val linkAuto = core.getSetting("link_auto_discovery") == "true"
             val hiddenShelves = core.getSetting("hidden_shelves").orEmpty()
@@ -537,15 +625,29 @@ class PlayerController(
                     perSongDisabledMotionIds = savedPerSongDisabledMotion,
                     librarySortOrder = savedLibrarySort,
                     minTrackDurationSec = savedMinTrackDurationSec,
+                    customMusicFolders = savedCustomFolders,
                     fullPlayHistory = historyFull,
                     atmosMode = savedAtmosMode,
                     atmosSpatialWidth = savedAtmosWidth,
                     atmosCapabilities = atmosCaps,
                     preferDolbyAtmos = savedPreferAtmos,
                     crossfadeSec = savedCrossfade,
+                    crossfadeCurve = savedCrossfadeCurve,
                     gapless = savedGapless,
                     skipSilence = savedSkipSilence,
                     replayGain = savedReplayGain,
+                    replayGainMode = savedReplayGainMode,
+                    replayGainPreampDb = savedReplayGainPreamp,
+                    replayGainPreventClipping = savedReplayGainClipping,
+                    duckOnInterruption = savedDuck,
+                    bitPerfectUsbEnabled = savedBitPerfectUsb,
+                    autoEngageUsbDac = savedAutoEngageUsb,
+                    pauseOnUsbAttach = savedPauseUsbAttach,
+                    pauseOnUsbDetach = savedPauseUsbDetach,
+                    motionArtDuringBitPerfect = savedMotionInBp,
+                    pauseOnBtDisconnect = savedPauseBtDisconnect,
+                    resumeOnBtReconnect = savedResumeBtReconnect,
+                    usbDacDevices = detectedDacs,
                     qualityCeiling = savedQualityCeiling,
                     ecoDataMode = savedEcoData,
                     prioritizeSyllableLyrics = savedPrioritizeSyllable,
@@ -1049,10 +1151,21 @@ class PlayerController(
         scope.launch(Dispatchers.IO) {
             try {
                 val minMs = _state.value.minTrackDurationSec.toLong() * 1000L
-                val found = MediaStoreScanner.scanLocalAudio(context, minDurationMs = minMs)
+                val allowed = _state.value.customMusicFolders.toSet()
+                val found = MediaStoreScanner.scanLocalAudio(context, minDurationMs = minMs, allowedFolders = allowed)
                 core.upsertTracks(found)
                 FlutterMigration.reconcileFlutterPlaylists(context, core)
-                val all = core.listTracks()
+                val rawAll = core.listTracks()
+                val all = if (allowed.isEmpty()) rawAll else {
+                    val normAllowed = allowed.map { it.replace('\\', '/').trim('/').lowercase() }.filter { it.isNotEmpty() }
+                    rawAll.filter { tr ->
+                        if (!tr.id.startsWith("ms_")) true
+                        else {
+                            val normFolder = tr.folderPath.replace('\\', '/').trim('/').lowercase()
+                            normAllowed.any { a -> normFolder == a || normFolder.startsWith("$a/") }
+                        }
+                    }
+                }
                 val recent = core.recentlyPlayed()
                 val mixes = core.smartMixes()
                 val updatedPlaylists = core.listPlaylists()
@@ -2083,11 +2196,108 @@ class PlayerController(
         val st = _state.value
         val eqOn = st.eqEnabled
         val speed = st.playbackSpeed
-        val extraDsp = st.replayGain || st.crossfadeSec > 0
-        val route = if (track.isRemoteStream) "LAN Stream → Android OS Mixer" else "Android Media3 / OS Mixer"
+        val replayGainOn = st.replayGain || st.replayGainMode != "off"
+        val extraDsp = replayGainOn || st.crossfadeSec > 0 || st.skipSilence
+        val anyDsp = eqOn || extraDsp || kotlin.math.abs(speed - 1.0f) > 0.005f
+        val isLossless = track.codec.lowercase() in setOf("flac", "alac", "wav", "aiff", "aif", "pcm", "dsd", "dsf", "dff")
+        val bpStatus = usbBitPerfect.configureForTrack(
+            controller = mediaController,
+            sampleRateHz = track.sampleRateHz,
+            bitDepth = track.bitDepth,
+            isLossless = isLossless,
+            enabled = st.bitPerfectUsbEnabled,
+            anyDspActive = anyDsp
+        )
+        _state.update {
+            it.copy(
+                bitPerfectVerified = bpStatus.verified,
+                bitPerfectStatusDetail = bpStatus.reason
+            )
+        }
+        val route = when {
+            bpStatus.verified -> "Verified Bit-Perfect → ${bpStatus.deviceName ?: "USB DAC"}"
+            track.isRemoteStream -> "LAN Stream → Android OS Mixer"
+            else -> "Android Media3 / OS Mixer"
+        }
         scope.launch(Dispatchers.IO) {
-            val verdict = core.evaluateSignalPath(track, eqOn, speed, route, extraDspActive = extraDsp)
+            val verdict = core.evaluateSignalPath(
+                track = track,
+                eqEnabled = eqOn,
+                playbackSpeed = speed,
+                outputRoute = route,
+                extraDspActive = extraDsp,
+                osMixed = !bpStatus.verified,
+                exclusiveHardwareTransport = bpStatus.verified
+            )
             _state.update { it.copy(signalPath = verdict) }
+        }
+    }
+
+    fun refreshUsbDacDevices() {
+        val dacs = usbBitPerfect.enumerateUsbDacs()
+        _state.update { it.copy(usbDacDevices = dacs) }
+    }
+
+    fun setBitPerfectUsbEnabled(enabled: Boolean) {
+        _state.update { st ->
+            if (enabled) {
+                st.copy(
+                    bitPerfectUsbEnabled = true,
+                    eqEnabled = false,
+                    crossfadeSec = 0,
+                    skipSilence = false,
+                    replayGain = false,
+                    replayGainMode = "off",
+                    playbackSpeed = 1.0f
+                )
+            } else {
+                st.copy(bitPerfectUsbEnabled = false, bitPerfectVerified = false, bitPerfectStatusDetail = "Bit-perfect mode off (Android OS mixer)")
+            }
+        }
+        if (enabled) {
+            applyAndroidEqualizer()
+            AudioEngineService.setSkipSilence(false)
+            mediaController?.setPlaybackParameters(PlaybackParameters(1.0f))
+        } else {
+            usbBitPerfect.clear()
+        }
+        _state.value.currentTrack?.let { updateSignalPath(it) }
+        scope.launch(Dispatchers.IO) {
+            core.setSetting("uac2_bit_perfect_enabled", enabled.toString())
+            if (enabled) {
+                core.setSetting("crossfade_sec", "0")
+                core.setSetting("skip_silence", "false")
+                core.setSetting("replay_gain", "false")
+                core.setSetting("replay_gain_mode", "off")
+            }
+        }
+    }
+
+    fun setUsbBtPref(
+        autoEngageUsbDac: Boolean = _state.value.autoEngageUsbDac,
+        pauseOnUsbAttach: Boolean = _state.value.pauseOnUsbAttach,
+        pauseOnUsbDetach: Boolean = _state.value.pauseOnUsbDetach,
+        motionArtDuringBitPerfect: Boolean = _state.value.motionArtDuringBitPerfect,
+        pauseOnBtDisconnect: Boolean = _state.value.pauseOnBtDisconnect,
+        resumeOnBtReconnect: Boolean = _state.value.resumeOnBtReconnect
+    ) {
+        _state.update {
+            it.copy(
+                autoEngageUsbDac = autoEngageUsbDac,
+                pauseOnUsbAttach = pauseOnUsbAttach,
+                pauseOnUsbDetach = pauseOnUsbDetach,
+                motionArtDuringBitPerfect = motionArtDuringBitPerfect,
+                pauseOnBtDisconnect = pauseOnBtDisconnect,
+                resumeOnBtReconnect = resumeOnBtReconnect
+            )
+        }
+        scope.launch(Dispatchers.IO) {
+            core.setSetting("uac2_auto_engage_usb_dac", autoEngageUsbDac.toString())
+            core.setSetting("pause_on_usb_attach", pauseOnUsbAttach.toString())
+            core.setSetting("pause_on_usb_detach", pauseOnUsbDetach.toString())
+            core.setSetting("motion_art_during_bit_perfect", motionArtDuringBitPerfect.toString())
+            core.setSetting("pause_on_bt_disconnect", pauseOnBtDisconnect.toString())
+            core.setSetting("resume_on_bt_reconnect", resumeOnBtReconnect.toString())
         }
     }
 
@@ -2741,28 +2951,48 @@ class PlayerController(
 
     fun setPlaybackPref(
         crossfadeSec: Int = _state.value.crossfadeSec,
+        crossfadeCurve: String = _state.value.crossfadeCurve,
         gapless: Boolean = _state.value.gapless,
         skipSilence: Boolean = _state.value.skipSilence,
         replayGain: Boolean = _state.value.replayGain,
+        replayGainMode: String = _state.value.replayGainMode,
+        replayGainPreampDb: Float = _state.value.replayGainPreampDb,
+        replayGainPreventClipping: Boolean = _state.value.replayGainPreventClipping,
+        duckOnInterruption: Boolean = _state.value.duckOnInterruption,
         qualityCeiling: String = _state.value.qualityCeiling,
         ecoDataMode: Boolean = _state.value.ecoDataMode
     ) {
+        val effectiveRgMode = if (replayGainMode != _state.value.replayGainMode) replayGainMode
+            else if (replayGain != _state.value.replayGain) (if (replayGain) "track" else "off")
+            else replayGainMode
+        val effectiveRg = effectiveRgMode != "off"
         _state.update {
             it.copy(
                 crossfadeSec = crossfadeSec.coerceIn(0, 12),
+                crossfadeCurve = crossfadeCurve,
                 gapless = gapless,
                 skipSilence = skipSilence,
-                replayGain = replayGain,
+                replayGain = effectiveRg,
+                replayGainMode = effectiveRgMode,
+                replayGainPreampDb = replayGainPreampDb.coerceIn(-18f, 18f),
+                replayGainPreventClipping = replayGainPreventClipping,
+                duckOnInterruption = duckOnInterruption,
                 qualityCeiling = qualityCeiling,
                 ecoDataMode = ecoDataMode
             )
         }
+        AudioEngineService.setSkipSilence(skipSilence && !_state.value.bitPerfectUsbEnabled)
         _state.value.currentTrack?.let { updateSignalPath(it) }
         scope.launch(Dispatchers.IO) {
             core.setSetting("crossfade_sec", crossfadeSec.toString())
+            core.setSetting("crossfade_curve", crossfadeCurve)
             core.setSetting("gapless", gapless.toString())
             core.setSetting("skip_silence", skipSilence.toString())
-            core.setSetting("replay_gain", replayGain.toString())
+            core.setSetting("replay_gain", effectiveRg.toString())
+            core.setSetting("replay_gain_mode", effectiveRgMode)
+            core.setSetting("replay_gain_preamp_db", replayGainPreampDb.toString())
+            core.setSetting("replay_gain_prevent_clipping", replayGainPreventClipping.toString())
+            core.setSetting("duck_on_interruption", duckOnInterruption.toString())
             core.setSetting("quality_ceiling", qualityCeiling)
             core.setSetting("eco_data_mode", ecoDataMode.toString())
         }
@@ -3683,6 +3913,7 @@ class PlayerController(
                 val u = obj.optString("stream_url")
                 if (u.isBlank()) return null
                 finalUrl = u
+                finalHeaders = parseHdrs(obj.optJSONObject("headers"))
                 finalCodec = obj.optString("codec").ifBlank { finalCodec }
                 finalQuality = obj.optString("quality").ifBlank { finalQuality }
                 finalBitrate = obj.optInt("bitrate_kbps", 0).takeIf { it > 0 }
@@ -3704,6 +3935,7 @@ class PlayerController(
                 val u = obj.optString("stream_url")
                 if (u.isBlank()) return null
                 finalUrl = u
+                finalHeaders = parseHdrs(obj.optJSONObject("headers"))
                 finalCodec = obj.optString("codec").ifBlank { finalCodec }
                 finalQuality = obj.optString("quality").ifBlank { finalQuality }
                 finalSampleRate = obj.optInt("sample_rate_hz", 0).takeIf { it > 0 }
@@ -3948,6 +4180,39 @@ class PlayerController(
         }
     }
 
+    fun addCustomMusicFolder(rawPath: String) {
+        val cleaned = rawPath.substringAfter(':', rawPath)
+            .replace('\\', '/')
+            .trim()
+            .trim('/')
+        if (cleaned.isEmpty()) return
+        val current = _state.value.customMusicFolders
+        if (current.any { it.equals(cleaned, ignoreCase = true) }) return
+        val updated = current + cleaned
+        _state.update { it.copy(customMusicFolders = updated) }
+        scope.launch(Dispatchers.IO) {
+            core.setSetting("custom_music_folders", updated.joinToString("\n"))
+        }
+        scanDeviceLibrary()
+    }
+
+    fun removeCustomMusicFolder(path: String) {
+        val updated = _state.value.customMusicFolders.filterNot { it.equals(path, ignoreCase = true) }
+        _state.update { it.copy(customMusicFolders = updated) }
+        scope.launch(Dispatchers.IO) {
+            core.setSetting("custom_music_folders", updated.joinToString("\n"))
+        }
+        scanDeviceLibrary()
+    }
+
+    fun clearCustomMusicFolders() {
+        _state.update { it.copy(customMusicFolders = emptyList()) }
+        scope.launch(Dispatchers.IO) {
+            core.setSetting("custom_music_folders", "")
+        }
+        scanDeviceLibrary()
+    }
+
     fun setLibrarySortOrder(order: LibrarySortOrder) {
         _state.update { it.copy(librarySortOrder = order) }
         scope.launch(Dispatchers.IO) { core.setSetting("library_sort_order", order.id) }
@@ -4029,6 +4294,7 @@ class PlayerController(
                         return@launch
                     }
                     finalUrl = u
+                    finalHeaders = parseHeaders(obj?.optJSONObject("headers"))
                     finalCodec = obj?.optString("codec")?.ifBlank { finalCodec } ?: finalCodec
                     finalQuality = obj?.optString("quality")?.ifBlank { finalQuality } ?: finalQuality
                     finalBitrate = obj?.optInt("bitrate_kbps", 0)?.takeIf { it > 0 }
@@ -4060,6 +4326,7 @@ class PlayerController(
                         return@launch
                     }
                     finalUrl = u
+                    finalHeaders = parseHeaders(obj?.optJSONObject("headers"))
                     finalCodec = obj?.optString("codec")?.ifBlank { finalCodec } ?: finalCodec
                     finalQuality = obj?.optString("quality")?.ifBlank { finalQuality } ?: finalQuality
                     finalSampleRate = obj?.optInt("sample_rate_hz", 0)?.takeIf { it > 0 }
@@ -4488,6 +4755,7 @@ class PlayerController(
         remotePollJob?.cancel()
         discoveryPollJob?.cancel()
         sleepTimerJob?.cancel()
+        usbBitPerfect.release()
         equalizer?.release()
         mediaController?.release()
         scope.cancel()

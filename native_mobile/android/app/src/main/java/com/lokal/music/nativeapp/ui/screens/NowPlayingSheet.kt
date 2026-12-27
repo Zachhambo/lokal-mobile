@@ -256,8 +256,8 @@ fun NowPlayingFullSheet(
                     ImageRequest.Builder(context)
                         .data(uri)
                         .size(Size(1024, 1024))
-                        .memoryCacheKey(uri)
-                        .diskCacheKey(uri)
+                        .memoryCacheKey("$uri@full")
+                        .diskCacheKey("$uri@full")
                         .build()
                 )
             }
@@ -312,8 +312,8 @@ fun NowPlayingFullSheet(
                 coil.request.ImageRequest.Builder(context)
                     .data(art)
                     .size(Size(1024, 1024))
-                    .memoryCacheKey(art)
-                    .diskCacheKey(art)
+                    .memoryCacheKey("$art@full")
+                    .diskCacheKey("$art@full")
                     .build()
             )
         }
@@ -679,7 +679,7 @@ fun NowPlayingFullSheet(
                                         .fillMaxSize()
                                         .scale(posterScale)
                                 )
-                                val motion = state.activeMotionCover
+                                val motion = if (state.bitPerfectVerified && !state.motionArtDuringBitPerfect) null else state.activeMotionCover
                                 if (motionEverSettled && motion != null && state.motionCoversEnabled && !motionDisabledForTrack && state.renderingBudget == RenderingBudget.FULL && !motion.isSpotifyCanvas) {
                                     MotionCoverVideo(
                                         url = motion.verticalUrl ?: motion.url,
@@ -690,7 +690,7 @@ fun NowPlayingFullSheet(
                                 }
                             }
                             // Spotify Canvas fills full vertical backdrop behind controls
-                            val canvasMotion = state.activeMotionCover
+                            val canvasMotion = if (state.bitPerfectVerified && !state.motionArtDuringBitPerfect) null else state.activeMotionCover
                             if (motionEverSettled && canvasMotion != null && canvasMotion.isSpotifyCanvas && state.motionCoversEnabled && !motionDisabledForTrack && state.renderingBudget == RenderingBudget.FULL) {
                                 MotionCoverVideo(
                                     url = canvasMotion.verticalUrl ?: canvasMotion.url,
@@ -914,7 +914,7 @@ fun NowPlayingFullSheet(
                                                     modifier = Modifier.fillMaxSize(),
                                                     contentAlignment = Alignment.Center
                                                 ) {
-                                                    val squareMotion = state.activeMotionCover
+                                                    val squareMotion = if (state.bitPerfectVerified && !state.motionArtDuringBitPerfect) null else state.activeMotionCover
                                                     val trackHasMotion = isActivePage && squareMotion != null &&
                                                         state.motionCoversEnabled && !motionDisabledForTrack && state.renderingBudget == RenderingBudget.FULL
                                                     val hasActivePageMotion = motionEverSettled && trackHasMotion && !pagerState.isScrollInProgress

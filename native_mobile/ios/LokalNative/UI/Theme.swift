@@ -1,6 +1,47 @@
 import SwiftUI
 import UIKit
 
+/// Strict 4pt / 8pt spacing scale mirrored 1:1 with Android `LokalSpace` (Apple HIG base).
+enum LokalSpace {
+    static let xxs: CGFloat = 4
+    static let xs: CGFloat = 8
+    static let sm: CGFloat = 12
+    static let md: CGFloat = 16
+    static let lg: CGFloat = 20
+    static let xl: CGFloat = 24
+    static let xxl: CGFloat = 32
+    static let xxxl: CGFloat = 48
+    static let screenHorizontal: CGFloat = 16
+    static let screenHorizontalPad: CGFloat = 24
+    static let cardPadding: CGFloat = 16
+    static let sectionGap: CGFloat = 24
+    static let touchTarget: CGFloat = 44
+}
+
+/// Unified corner-radius scale mirrored with Android `LokalRadius`.
+enum LokalRadius {
+    static let xs: CGFloat = 4
+    static let sm: CGFloat = 8
+    static let md: CGFloat = 12
+    static let lg: CGFloat = 16
+    static let xl: CGFloat = 20
+    static let xxl: CGFloat = 24
+    static let sheet: CGFloat = 28
+}
+
+/// Semantic Apple HIG typography styles with Dynamic Type scaling.
+enum LokalTypography {
+    static let largeTitle: Font = .system(.largeTitle, design: .default).weight(.bold)
+    static let title1: Font = .system(.title, design: .default).weight(.bold)
+    static let title2: Font = .system(.title2, design: .default).weight(.semibold)
+    static let title3: Font = .system(.title3, design: .default).weight(.semibold)
+    static let headline: Font = .headline
+    static let body: Font = .body
+    static let subheadline: Font = .subheadline
+    static let footnote: Font = .footnote
+    static let caption: Font = .caption.monospacedDigit()
+}
+
 /// Shared in-memory artwork cache so cover swiping renders adjacent covers synchronously on frame 0
 /// with ZERO empty placeholder flashes.
 final class LokalImageCache {
@@ -619,6 +660,8 @@ struct TrackRowView: View {
                     .scaleEffect(track.liked ? 1.12 : 1.0)
             }
             .buttonStyle(.plain)
+            .frame(minWidth: LokalSpace.touchTarget, minHeight: LokalSpace.touchTarget)
+            .accessibilityLabel(track.liked ? "Unlike track" : "Like track")
 
             Menu {
                 Button {
@@ -641,11 +684,12 @@ struct TrackRowView: View {
             } label: {
                 Image(systemName: "ellipsis")
                     .foregroundColor(Color(red: 0.55, green: 0.57, blue: 0.65))
-                    .frame(width: 28, height: 28)
+                    .frame(width: LokalSpace.touchTarget, height: LokalSpace.touchTarget)
             }
+            .accessibilityLabel("More actions for \(track.title)")
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 8)
+        .padding(.horizontal, LokalSpace.sm)
+        .padding(.vertical, LokalSpace.xs)
         .background(isActive ? accent.opacity(0.10) : Color.clear)
         .cornerRadius(15)
         .contentShape(Rectangle())

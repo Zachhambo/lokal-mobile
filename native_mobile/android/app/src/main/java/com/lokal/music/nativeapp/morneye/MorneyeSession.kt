@@ -229,6 +229,9 @@ class MorneyeSignedSession(
             readTimeout = 30_000
             instanceFollowRedirects = false
             setRequestProperty("Accept", "application/json")
+            if (headers.keys.none { it.equals("user-agent", true) }) {
+                setRequestProperty("User-Agent", "Lokal/$cfgAppVersion Morneye-compatible/${MorneyePackages.currentCompatVersion()}")
+            }
             headers.forEach { (k, v) -> setRequestProperty(k, v) }
             if (body.isNotEmpty() && method.uppercase(Locale.US) !in setOf("GET", "HEAD")) {
                 doOutput = true
@@ -429,10 +432,18 @@ class MorneyeSignedSession(
                     delay(waitSec * 1000L)
                     continue
                 }
+                val authInvalid = status == 403 && code == "REQUEST_AUTH_INVALID"
                 val reset = status == 401 && contract.optString("origin") == "gateway" &&
                     code == "SESSION_INVALID" && contract.optString("action") == "bootstrap_session"
                 val verify = status == 428 && contract.optString("origin") == "gateway" &&
                     code == "VERIFY_REQUIRED" && contract.optString("action") == "verify"
+                if (authInvalid && attempt < 1) {
+                    try { maybeRefresh(rec) } catch (_: Throwable) {}
+                    rec = record()
+                    if (!usable(rec) && !bootstrap()) return verification()
+                    rec = record()
+                    continue
+                }
                 if ((reset || verify) && attempt < 1) {
                     if (reset) clear() else blocked = true
                     if (!bootstrap()) return verification()

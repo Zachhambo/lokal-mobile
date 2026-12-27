@@ -995,18 +995,25 @@ fun MusicDetailScreen(
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Box(
                     modifier = Modifier
-                        .size(42.dp)
+                        .size(48.dp)
                         .clip(CircleShape)
-                        .background(Color.Black.copy(alpha = 0.34f))
-                        .border(1.dp, Color.White.copy(alpha = 0.18f), CircleShape)
-                        .clickable(onClick = onBack),
+                        .clickable(role = androidx.compose.ui.semantics.Role.Button, onClick = onBack),
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(Icons.Default.ArrowBack, "Back", tint = Color.White, modifier = Modifier.size(22.dp))
+                    Box(
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(CircleShape)
+                            .background(Color.Black.copy(alpha = 0.34f))
+                            .border(1.dp, Color.White.copy(alpha = 0.18f), CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Default.ArrowBack, "Back", tint = Color.White, modifier = Modifier.size(20.dp))
+                    }
                 }
 
                 AnimatedVisibility(
@@ -1029,36 +1036,50 @@ fun MusicDetailScreen(
                 // Online Catalogue Globe Toggle
                 Box(
                     modifier = Modifier
-                        .size(42.dp)
+                        .size(48.dp)
                         .clip(CircleShape)
-                        .background(if (onlineEnabled) palette.accent.copy(alpha = 0.28f) else Color.Black.copy(alpha = 0.34f))
-                        .border(1.dp, if (onlineEnabled) palette.accent.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.18f), CircleShape)
-                        .clickable(enabled = !onlineLoading) { onlineEnabled = !onlineEnabled },
+                        .clickable(enabled = !onlineLoading, role = androidx.compose.ui.semantics.Role.Button) { onlineEnabled = !onlineEnabled },
                     contentAlignment = Alignment.Center
                 ) {
-                    if (onlineLoading) {
-                        CircularProgressIndicator(strokeWidth = 2.dp, color = Color.White, modifier = Modifier.size(18.dp))
-                    } else {
-                        Icon(
-                            imageVector = Icons.Default.Language,
-                            contentDescription = if (onlineEnabled) "Disable online catalogue" else "Enable online catalogue",
-                            tint = if (onlineEnabled) palette.accent else Color.White,
-                            modifier = Modifier.size(22.dp)
-                        )
+                    Box(
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(CircleShape)
+                            .background(if (onlineEnabled) palette.accent.copy(alpha = 0.28f) else Color.Black.copy(alpha = 0.34f))
+                            .border(1.dp, if (onlineEnabled) palette.accent.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.18f), CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (onlineLoading) {
+                            CircularProgressIndicator(strokeWidth = 2.dp, color = Color.White, modifier = Modifier.size(18.dp))
+                        } else {
+                            Icon(
+                                imageVector = Icons.Default.Language,
+                                contentDescription = if (onlineEnabled) "Disable online catalogue" else "Enable online catalogue",
+                                tint = if (onlineEnabled) palette.accent else Color.White,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
                     }
                 }
 
                 // More menu
                 Box(
                     modifier = Modifier
-                        .size(42.dp)
+                        .size(48.dp)
                         .clip(CircleShape)
-                        .background(Color.Black.copy(alpha = 0.34f))
-                        .border(1.dp, Color.White.copy(alpha = 0.18f), CircleShape)
-                        .clickable { showMoreMenu = true },
+                        .clickable(role = androidx.compose.ui.semantics.Role.Button) { showMoreMenu = true },
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(Icons.Default.MoreHoriz, "More", tint = Color.White, modifier = Modifier.size(22.dp))
+                    Box(
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(CircleShape)
+                            .background(Color.Black.copy(alpha = 0.34f))
+                            .border(1.dp, Color.White.copy(alpha = 0.18f), CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Default.MoreHoriz, "More", tint = Color.White, modifier = Modifier.size(20.dp))
+                    }
                 }
             }
         }

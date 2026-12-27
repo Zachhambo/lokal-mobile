@@ -607,10 +607,10 @@ fun LibraryScreen(
                             }
                         } else {
                             LazyVerticalGrid(
-                                columns = GridCells.Fixed(if (isTablet) 4 else 2),
-                                contentPadding = PaddingValues(start = 18.dp, end = 18.dp, bottom = 175.dp),
+                                columns = GridCells.Adaptive(minSize = if (isTablet) 180.dp else 160.dp),
+                                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 176.dp),
                                 verticalArrangement = Arrangement.spacedBy(16.dp),
-                                horizontalArrangement = Arrangement.spacedBy(14.dp)
+                                horizontalArrangement = Arrangement.spacedBy(16.dp)
                             ) {
                                 items(filteredLocalAlbums, key = { it.key }) { album ->
                                     Column(
@@ -1105,9 +1105,9 @@ fun LibraryScreen(
                                         val parent = currentFolderPath!!.substringBeforeLast('/', missingDelimiterValue = "")
                                         currentFolderPath = parent.takeIf { it.isNotEmpty() }
                                     },
-                                    modifier = Modifier.size(32.dp)
+                                    modifier = Modifier.size(48.dp)
                                 ) {
-                                    Icon(Icons.Default.ArrowBack, "Up folder", tint = palette.textPrimary, modifier = Modifier.size(18.dp))
+                                    Icon(Icons.Default.ArrowBack, "Up folder", tint = palette.textPrimary, modifier = Modifier.size(20.dp))
                                 }
                                 Text(
                                     "Folders",

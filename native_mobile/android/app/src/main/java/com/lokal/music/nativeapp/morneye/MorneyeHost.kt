@@ -151,8 +151,13 @@ class MorneyeHost(
     private val workDir: File? = null,
     val session: MorneyeSignedSession? = null
 ) {
-    private val cookies = HashMap<String, MutableMap<String, String>>()
+    private data class StoredCookie(val domain: String, val path: String, val name: String, val value: String)
+    private val cookies = ArrayList<StoredCookie>()
     private val random = SecureRandom()
+
+    init {
+        loadPersistedCookies()
+    }
 
     suspend fun call(method: String, args: JSONArray): Any? {
         val dot = method.indexOf('.')
@@ -277,7 +282,7 @@ class MorneyeHost(
                 headers.forEach { (k, v) -> setRequestProperty(k, v) }
                 if (headers.keys.none { it.equals("user-agent", true) }) setRequestProperty("User-Agent", "Lokal/$appVersion Morneye-compatible/${MorneyePackages.currentCompatVersion()}")
                 if (!directMedia) {
-                    cookieHeader(url.host)?.let { if (headers.keys.none { k -> k.equals("cookie", true) }) setRequestProperty("Cookie", it) }
+                    cookieHeader(url.host, url.path)?.let { if (headers.keys.none { k -> k.equals("cookie", true) }) setRequestProperty("Cookie", it) }
                 }
             }
             val status = c.responseCode
@@ -336,16 +341,43 @@ class MorneyeHost(
                 if (segUrl.isBlank()) continue
                 val headers = HashMap(globalHeaders)
                 (seg as? JSONObject)?.optJSONObject("headers")?.let { h -> h.keys().forEach { k -> headers[k] = h.optString(k) } }
-                val valid = MorneyeNetwork.validate(segUrl, permissions)
-                checkAddress(valid.host.lowercase())
-                val conn = (valid.openConnection() as HttpURLConnection).apply {
-                    instanceFollowRedirects = true
-                    connectTimeout = 15_000
-                    readTimeout = 30_000
-                    headers.forEach { (k, v) -> setRequestProperty(k, v) }
-                    if (headers.keys.none { it.equals("user-agent", true) }) {
-                        setRequestProperty("User-Agent", "Lokal/$appVersion Morneye-compatible/${MorneyePackages.currentCompatVersion()}")
+                val directMedia = options.optBoolean("directMedia", false)
+                var currentUrl = MorneyeNetwork.validate(segUrl, permissions)
+                var redirects = 0
+                var conn: HttpURLConnection
+                while (true) {
+                    checkAddress(currentUrl.host.lowercase())
+                    val c = (currentUrl.openConnection() as HttpURLConnection).apply {
+                        instanceFollowRedirects = false
+                        connectTimeout = 15_000
+                        readTimeout = 30_000
+                        headers.forEach { (k, v) -> setRequestProperty(k, v) }
+                        if (!directMedia && headers.keys.none { it.equals("cookie", true) }) {
+                            cookieHeader(currentUrl.host, currentUrl.path)?.let { setRequestProperty("Cookie", it) }
+                        }
+                        if (headers.keys.none { it.equals("user-agent", true) }) {
+                            setRequestProperty("User-Agent", "Lokal/$appVersion Morneye-compatible/${MorneyePackages.currentCompatVersion()}")
+                        }
                     }
+                    val st = c.responseCode
+                    storeCookies(currentUrl.host, c.headerFields["Set-Cookie"])
+                    if (st in 300..399 && c.getHeaderField("Location") != null) {
+                        if (directMedia) { c.disconnect(); throw MorneyeException("Redirect disallowed for directMedia") }
+                        if (++redirects > 5) { c.disconnect(); throw MorneyeException("Too many redirects") }
+                        val nextUrl = MorneyeNetwork.validate(URI(currentUrl.toString()).resolve(c.getHeaderField("Location")).toString(), permissions)
+                        if (!nextUrl.host.equals(currentUrl.host, ignoreCase = true)) {
+                            headers.keys.removeAll { k ->
+                                k.equals("authorization", true) || k.equals("cookie", true) ||
+                                    k.equals("x-api-key", true) ||
+                                    (k.lowercase().startsWith("x-") && k.lowercase().contains("token"))
+                            }
+                        }
+                        currentUrl = nextUrl
+                        c.disconnect()
+                        continue
+                    }
+                    conn = c
+                    break
                 }
                 val status = conn.responseCode
                 if (status !in 200..299) {
@@ -609,7 +641,7 @@ class MorneyeHost(
 
     private suspend fun http(action: String, args: JSONArray): Any? {
         if (action == "clearCookies") {
-            cookies.clear()
+            clearCookies()
             return true
         }
         val options = args.optJSONObject(1) ?: JSONObject()
@@ -642,7 +674,7 @@ class MorneyeHost(
                 readTimeout = 30_000
                 requestMethod = currentMethod
                 headers.forEach { (k, v) -> setRequestProperty(k, v) }
-                cookieHeader(url.host)?.let { if (!headers.keys.any { k -> k.equals("cookie", true) }) setRequestProperty("Cookie", it) }
+                cookieHeader(url.host, url.path)?.let { if (!headers.keys.any { k -> k.equals("cookie", true) }) setRequestProperty("Cookie", it) }
                 if (headers.keys.none { it.equals("user-agent", true) }) setRequestProperty("User-Agent", "Lokal/$appVersion Morneye-compatible/${MorneyePackages.currentCompatVersion()}")
                 if (currentBody.isNotEmpty() && currentMethod != "GET" && currentMethod != "HEAD") {
                     doOutput = true
@@ -702,20 +734,96 @@ class MorneyeHost(
         }
     }
 
-    private fun cookieHeader(host: String): String? =
-        cookies[host.lowercase()]?.takeIf { it.isNotEmpty() }?.entries?.joinToString("; ") { "${it.key}=${it.value}" }
+    @Synchronized
+    private fun loadPersistedCookies() {
+        cookies.clear()
+        val obj = runCatching { storage.read(addonKey, "network") }.getOrNull() ?: return
+        val arr = obj.optJSONArray("cookies") ?: return
+        for (i in 0 until arr.length()) {
+            val c = arr.optJSONObject(i) ?: continue
+            val d = c.optString("domain").lowercase()
+            val p = c.optString("path", "/").ifBlank { "/" }
+            val n = c.optString("name")
+            val v = c.optString("value")
+            if (d.isNotEmpty() && n.isNotEmpty()) {
+                cookies.add(StoredCookie(d, p, n, v))
+            }
+        }
+    }
 
+    @Synchronized
+    private fun persistCookies() {
+        val arr = JSONArray()
+        for (c in cookies) {
+            arr.put(JSONObject().put("domain", c.domain).put("path", c.path).put("name", c.name).put("value", c.value))
+        }
+        runCatching { storage.write(addonKey, "network", JSONObject().put("cookies", arr)) }
+    }
+
+    @Synchronized
+    private fun clearCookies() {
+        cookies.clear()
+        runCatching { storage.write(addonKey, "network", JSONObject().put("cookies", JSONArray())) }
+    }
+
+    @Synchronized
+    private fun cookieHeader(host: String, path: String = "/"): String? {
+        // Reload persisted cookies so cookies acquired by the 64 MiB runtime are visible in the 256 MiB download runtime.
+        loadPersistedCookies()
+        val h = host.lowercase()
+        val p = if (path.startsWith("/")) path else "/$path"
+        val matched = LinkedHashMap<String, String>()
+        for (c in cookies) {
+            val domainMatch = if (c.domain.startsWith(".")) {
+                val bare = c.domain.substring(1)
+                h == bare || h.endsWith(c.domain)
+            } else {
+                h == c.domain
+            }
+            if (domainMatch && (c.path == "/" || p == c.path || p.startsWith(c.path))) {
+                matched[c.name] = c.value
+            }
+        }
+        return matched.takeIf { it.isNotEmpty() }?.entries?.joinToString("; ") { "${it.key}=${it.value}" }
+    }
+
+    @Synchronized
     private fun storeCookies(host: String, setCookie: List<String>?) {
-        if (setCookie == null) return
-        val jar = cookies.getOrPut(host.lowercase()) { HashMap() }
+        if (setCookie.isNullOrEmpty()) return
+        loadPersistedCookies()
+        var changed = false
         for (header in setCookie) {
-            val pair = header.substringBefore(';')
+            val parts = header.split(';')
+            val pair = parts.firstOrNull() ?: continue
             val name = pair.substringBefore('=', "").trim()
             if (name.isEmpty()) continue
-            val value = pair.substringAfter('=', "")
-            val expired = header.contains("Max-Age=0", true) || header.contains("Expires=Thu, 01 Jan 1970", true)
-            if (expired) jar.remove(name) else jar[name] = value
+            val value = pair.substringAfter('=', "").trim()
+            var domain = host.lowercase()
+            var path = "/"
+            var expired = false
+            for (i in 1 until parts.size) {
+                val attr = parts[i].trim()
+                val k = attr.substringBefore('=').trim().lowercase()
+                val v = attr.substringAfter('=', "").trim()
+                when (k) {
+                    "domain" -> if (v.isNotEmpty()) {
+                        val cleaned = v.lowercase().trimStart('.')
+                        if (cleaned.isNotEmpty() && (host.lowercase() == cleaned || host.lowercase().endsWith(".$cleaned"))) {
+                            domain = ".$cleaned"
+                        }
+                    }
+                    "path" -> if (v.startsWith("/")) path = v
+                    "max-age" -> if ((v.toLongOrNull() ?: 1L) <= 0L) expired = true
+                    "expires" -> if (v.contains("1970")) expired = true
+                }
+            }
+            cookies.removeAll { it.domain == domain && it.path == path && it.name == name }
+            if (!expired && value.isNotEmpty()) {
+                cookies.add(StoredCookie(domain, path, name, value))
+            }
+            changed = true
         }
+        if (changed) persistCookies()
     }
 
     // ---- storage -------------------------------------------------------------------------

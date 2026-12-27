@@ -15,8 +15,16 @@ object MediaStoreScanner {
      * Unbounded MediaStore audio scanner (no 500-song cap).
      * Indexes 100% of device audio tracks with folder paths, release year, codec, and bitrate.
      */
-    fun scanLocalAudio(context: Context, minDurationMs: Long = 30_000L): List<Track> {
+    fun scanLocalAudio(
+        context: Context,
+        minDurationMs: Long = 30_000L,
+        allowedFolders: Set<String> = emptySet()
+    ): List<Track> {
         LocalAudioArtFetcher.clearNegativeCache()
+        val normAllowed = allowedFolders
+            .map { it.replace('\\', '/').trim('/').lowercase() }
+            .filter { it.isNotEmpty() }
+            .toSet()
         val results = mutableListOf<Track>()
         val collection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL)
@@ -33,7 +41,8 @@ object MediaStoreScanner {
             MediaStore.Audio.Media.DURATION,
             MediaStore.Audio.Media.MIME_TYPE,
             MediaStore.Audio.Media.DISPLAY_NAME,
-            MediaStore.Audio.Media.YEAR
+            MediaStore.Audio.Media.YEAR,
+            MediaStore.Audio.Media.DATE_MODIFIED
         )
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             projection.add(MediaStore.Audio.Media.RELATIVE_PATH)
@@ -63,6 +72,7 @@ object MediaStoreScanner {
             val mimeCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.MIME_TYPE)
             val nameCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DISPLAY_NAME)
             val yearCol = cursor.getColumnIndex(MediaStore.Audio.Media.YEAR)
+            val dateModifiedCol = cursor.getColumnIndex(MediaStore.Audio.Media.DATE_MODIFIED)
             val relPathCol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 cursor.getColumnIndex(MediaStore.Audio.Media.RELATIVE_PATH)
             } else {
@@ -94,6 +104,13 @@ object MediaStoreScanner {
                 } else {
                     "Music"
                 }
+                if (normAllowed.isNotEmpty()) {
+                    val normFolder = folderPath.replace('\\', '/').trim('/').lowercase()
+                    val matched = normAllowed.any { allowed ->
+                        normFolder == allowed || normFolder.startsWith("$allowed/")
+                    }
+                    if (!matched) continue
+                }
                 val bitrateKbps = if (bitrateCol >= 0 && !cursor.isNull(bitrateCol)) {
                     val raw = cursor.getInt(bitrateCol)
                     if (raw > 1000) raw / 1000 else raw
@@ -107,11 +124,10 @@ object MediaStoreScanner {
                 }
 
                 val contentUri = ContentUris.withAppendedId(collection, id).toString()
-                val artUri = if (albumId != 0L) {
-                    ContentUris.withAppendedId(ALBUM_ART_URI, albumId).toString()
-                } else {
-                    contentUri
-                }
+                val dateModified = if (dateModifiedCol >= 0 && !cursor.isNull(dateModifiedCol)) cursor.getLong(dateModifiedCol) else 0L
+                // Use per-track content URI + DATE_MODIFIED fingerprint so tracks sharing an ALBUM_ID
+                // (e.g. Downloads / Unknown Album) never collide on the wrong cover, and rescans invalidate stale art.
+                val artUri = if (dateModified > 0L) "$contentUri?m=$dateModified" else contentUri
                 val codec = inferCodec(mime, displayName)
                 val hasAtmos = displayName.contains("atmos", ignoreCase = true) ||
                     mime.contains("eac3", ignoreCase = true)

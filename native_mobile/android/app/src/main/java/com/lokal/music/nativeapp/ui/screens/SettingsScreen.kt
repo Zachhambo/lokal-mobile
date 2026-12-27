@@ -82,10 +82,10 @@ enum class SettingsCategory(
         "playback crossfade gapless skip silence replaygain shuffle cooldown speed sleep lyrics syllable"
     ),
     AUDIO(
-        "Audio, Atmos & Signal Path",
-        "Dolby Atmos (LokalAtmos), quality ceiling & honest signal policy",
+        "Audio, Bit-Perfect & DAC",
+        "USB DAC bit-perfect mode, Bluetooth, Dolby Atmos & signal path",
         Icons.Default.SpatialAudio,
-        "audio atmos dolby spatial binaural signal path bit perfect quality ceiling eco"
+        "audio bit perfect usb dac uac2 bluetooth atmos dolby spatial signal path quality ceiling eco"
     ),
     LIBRARY(
         "Library & Storage",
@@ -129,6 +129,23 @@ fun SettingsScreen(
     onClose: () -> Unit
 ) {
     val palette = LocalLokalPalette.current
+    val context = LocalContext.current
+    val folderPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { uri ->
+        if (uri != null) {
+            val docId = runCatching {
+                android.provider.DocumentsContract.getTreeDocumentId(uri)
+            }.getOrNull().orEmpty()
+            val relativePath = docId.substringAfter(':', "").trim().trim('/')
+            if (relativePath.isNotEmpty()) {
+                controller.addCustomMusicFolder(relativePath)
+                Toast.makeText(context, "Added folder: $relativePath", Toast.LENGTH_SHORT).show()
+            } else {
+                Toast.makeText(context, "Pick a subfolder (e.g. Music or FLAC) instead of storage root.", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
     var activeCategory by remember(initialCategory) { mutableStateOf(initialCategory) }
     var mobileDrillOpen by remember(initialCategory) { mutableStateOf(initialCategory != SettingsCategory.APPEARANCE) }
     var searchQuery by remember { mutableStateOf("") }
@@ -427,20 +444,76 @@ fun SettingsScreen(
 
                         SettingsCategory.PLAYBACK -> {
                             item {
-                                Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                                val bpLocked = state.bitPerfectUsbEnabled
+                                Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                                    if (bpLocked) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .lokalSurface2(cornerRadius = LokalRadius.Lg)
+                                                .padding(16.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                        ) {
+                                            Icon(Icons.Default.GraphicEq, contentDescription = null, tint = palette.accent)
+                                            Text(
+                                                "DSP controls (Crossfade, ReplayGain, Skip Silence, Playback Speed) are locked off while Bit-Perfect USB DAC mode is active.",
+                                                fontSize = LokalType.Small,
+                                                color = palette.textPrimary
+                                            )
+                                        }
+                                    }
+
                                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                        Text("Crossfade Duration", fontSize = LokalType.BodyLarge, fontWeight = FontWeight.Medium, color = palette.textPrimary)
-                                        Text(if (state.crossfadeSec == 0) "Off" else "${state.crossfadeSec}s", fontFamily = DMMonoFontFamily, fontSize = LokalType.Small, color = palette.accent)
+                                        Text("Crossfade Duration", fontSize = LokalType.BodyLarge, fontWeight = FontWeight.Medium, color = if (bpLocked) palette.textMuted else palette.textPrimary)
+                                        Text(if (state.crossfadeSec == 0 || bpLocked) "Off" else "${state.crossfadeSec}s", fontFamily = DMMonoFontFamily, fontSize = LokalType.Small, color = if (bpLocked) palette.textMuted else palette.accent)
                                     }
                                     Slider(
-                                        value = state.crossfadeSec.toFloat(),
-                                        onValueChange = { controller.setPlaybackPref(crossfadeSec = it.toInt()) },
+                                        value = if (bpLocked) 0f else state.crossfadeSec.toFloat(),
+                                        onValueChange = { if (!bpLocked) controller.setPlaybackPref(crossfadeSec = it.toInt()) },
+                                        enabled = !bpLocked,
                                         valueRange = 0f..12f,
                                         colors = SliderDefaults.colors(thumbColor = palette.accent, activeTrackColor = palette.accent, inactiveTrackColor = palette.border2)
                                     )
-                                    SettingsToggleRow("Gapless Playback", "Seamless album & live set transitions", state.gapless) { controller.setPlaybackPref(gapless = it) }
-                                    SettingsToggleRow("Skip Silence", "Trim dead air automatically between tracks", state.skipSilence) { controller.setPlaybackPref(skipSilence = it) }
-                                    SettingsToggleRow("ReplayGain Normalization", "Consistent perceived volume (Non-Bit-Perfect DSP)", state.replayGain) { controller.setPlaybackPref(replayGain = it) }
+                                    if (!bpLocked && state.crossfadeSec > 0) {
+                                        SettingsPillChoiceRow(
+                                            title = "Crossfade Curve",
+                                            subtitle = "Transition volume contour",
+                                            options = listOf("equal_power" to "Equal power", "linear" to "Linear", "sqrt" to "Square root", "s_curve" to "S-curve"),
+                                            selected = state.crossfadeCurve,
+                                            onSelect = { controller.setPlaybackPref(crossfadeCurve = it) }
+                                        )
+                                    }
+
+                                    SettingsToggleRow("Gapless Playback", if (bpLocked) "Managed directly by USB DAC path" else "Seamless album & live set transitions", state.gapless) { controller.setPlaybackPref(gapless = it) }
+                                    SettingsToggleRow("Skip Silence", "Trim dead air automatically between tracks (disabled in bit-perfect)", state.skipSilence && !bpLocked) {
+                                        if (!bpLocked) controller.setPlaybackPref(skipSilence = it)
+                                    }
+                                    SettingsToggleRow("Duck on Interruption", "Lower volume briefly during notification / focus events", state.duckOnInterruption) { controller.setPlaybackPref(duckOnInterruption = it) }
+
+                                    HorizontalDivider(color = palette.border)
+                                    SettingsPillChoiceRow(
+                                        title = "ReplayGain Mode",
+                                        subtitle = if (bpLocked) "Locked off in Bit-Perfect mode" else "Tag-based loudness normalization (Non-Bit-Perfect DSP)",
+                                        options = listOf("off" to "Off", "track" to "Track", "album" to "Album", "smart" to "Smart"),
+                                        selected = if (bpLocked) "off" else state.replayGainMode,
+                                        onSelect = { if (!bpLocked) controller.setPlaybackPref(replayGainMode = it) }
+                                    )
+                                    if (!bpLocked && state.replayGainMode != "off") {
+                                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                            Text("ReplayGain Pre-Amp", fontSize = LokalType.BodyLarge, fontWeight = FontWeight.Medium, color = palette.textPrimary)
+                                            Text("${if (state.replayGainPreampDb >= 0f) "+" else ""}${"%.1f".format(state.replayGainPreampDb)} dB", fontFamily = DMMonoFontFamily, fontSize = LokalType.Small, color = palette.accent)
+                                        }
+                                        Slider(
+                                            value = state.replayGainPreampDb,
+                                            onValueChange = { controller.setPlaybackPref(replayGainPreampDb = it) },
+                                            valueRange = -18f..18f,
+                                            colors = SliderDefaults.colors(thumbColor = palette.accent, activeTrackColor = palette.accent, inactiveTrackColor = palette.border2)
+                                        )
+                                        SettingsToggleRow("Prevent Clipping", "Cap positive ReplayGain boost using peak tags", state.replayGainPreventClipping) { controller.setPlaybackPref(replayGainPreventClipping = it) }
+                                    }
+
+                                    HorizontalDivider(color = palette.border)
                                     SettingsToggleRow("Invert Track Swipe Actions", "Default: swipe left to Add to Queue, right to Play Next", state.invertTrackSwipe) { controller.setInvertTrackSwipe(it) }
                                     SettingsToggleRow("Auto-Fetch Synced Lyrics", "Opt-in lookup via BetterLyrics TTML / LyricsPlus / LRCLIB", state.lyricsAutoFetch) { controller.setLyricsAutoFetch(it) }
                                     SettingsToggleRow("Prioritize Syllable-Synced Lyrics", "Highlight word-by-word karaoke timing when available", state.prioritizeSyllableLyrics) { controller.setLyricsDisplayPrefs(prioritizeSyllable = it) }
@@ -448,10 +521,10 @@ fun SettingsScreen(
                                     HorizontalDivider(color = palette.border)
                                     SettingsPillChoiceRow(
                                         title = "Playback Speed",
-                                        subtitle = "Current: ${"%.2fx".format(state.playbackSpeed)}",
+                                        subtitle = if (bpLocked) "Locked at 1.00× in Bit-Perfect mode" else "Current: ${"%.2fx".format(state.playbackSpeed)}",
                                         options = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f).map { it to "${"%.2g".format(it)}×" },
-                                        selected = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f).minBy { abs(it - state.playbackSpeed) },
-                                        onSelect = { controller.setPlaybackSpeed(it) }
+                                        selected = if (bpLocked) 1.0f else listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f).minBy { abs(it - state.playbackSpeed) },
+                                        onSelect = { if (!bpLocked) controller.setPlaybackSpeed(it) }
                                     )
 
                                     HorizontalDivider(color = palette.border)
@@ -460,7 +533,7 @@ fun SettingsScreen(
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                                        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
                                             Text("Smart Shuffle Cooldown Memory", fontSize = LokalType.BodyLarge, fontWeight = FontWeight.Medium, color = palette.textPrimary)
                                             Text(state.shuffleStatusMessage ?: "Adaptive exponential-race weighting + O(N) artist de-clumping", fontSize = LokalType.Small, color = palette.textSecondary)
                                         }
@@ -475,6 +548,106 @@ fun SettingsScreen(
                         SettingsCategory.AUDIO -> {
                             item {
                                 Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                                    // USB DAC & Verified Bit-Perfect Mode (1:1 Flutter parity, Android 14+ official API)
+                                    Column(
+                                        modifier = Modifier.fillMaxWidth().lokalSurface(cornerRadius = LokalRadius.Lg).padding(16.dp),
+                                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text("USB DAC & Bit-Perfect Output", style = MaterialTheme.typography.titleMedium, color = palette.textPrimary)
+                                                Text(
+                                                    state.bitPerfectStatusDetail,
+                                                    fontFamily = DMMonoFontFamily,
+                                                    fontSize = LokalType.Caption,
+                                                    color = if (state.bitPerfectVerified) palette.losslessCyan else palette.textSecondary
+                                                )
+                                            }
+                                            TextButton(onClick = { controller.refreshUsbDacDevices() }) {
+                                                Text("Refresh", color = palette.accent, fontSize = LokalType.Small)
+                                            }
+                                        }
+
+                                        if (state.usbDacDevices.isEmpty()) {
+                                            Text(
+                                                "No USB audio DAC detected. Connect a USB-C DAC to inspect bit-perfect sample rates and bit depths.",
+                                                fontSize = LokalType.Small,
+                                                color = palette.textSecondary
+                                            )
+                                        } else {
+                                            state.usbDacDevices.forEach { dac ->
+                                                Column(
+                                                    modifier = Modifier.fillMaxWidth().lokalSurface2(cornerRadius = LokalRadius.Md).padding(12.dp),
+                                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                                ) {
+                                                    Text(dac.name, fontSize = LokalType.BodyLarge, fontWeight = FontWeight.SemiBold, color = palette.textPrimary)
+                                                    val rates = if (dac.bitPerfectRatesHz.isNotEmpty()) {
+                                                        dac.bitPerfectRatesHz.joinToString(" · ") { if (it % 1000 == 0) "${it / 1000}k" else "${"%.1f".format(it / 1000.0)}k" }
+                                                    } else {
+                                                        dac.allSampleRatesHz.take(6).joinToString(" · ") { if (it % 1000 == 0) "${it / 1000}k" else "${"%.1f".format(it / 1000.0)}k" }.ifBlank { "Standard PCM" }
+                                                    }
+                                                    val bpBadge = if (dac.supportsBitPerfectApi) "Bit-Perfect API 34+: $rates" else "OS Mixer only: $rates"
+                                                    Text(bpBadge, fontFamily = DMMonoFontFamily, fontSize = LokalType.Caption, color = if (dac.supportsBitPerfectApi) palette.losslessCyan else palette.textSecondary)
+                                                }
+                                            }
+                                        }
+
+                                        SettingsToggleRow(
+                                            title = "Bit-Perfect (USB DAC)",
+                                            subtitle = "Uses Android 14+ MIXER_BEHAVIOR_BIT_PERFECT when lossless & DSP-free. Locks EQ, Crossfade, ReplayGain, Skip Silence & Speed.",
+                                            checked = state.bitPerfectUsbEnabled,
+                                            onCheckedChange = { controller.setBitPerfectUsbEnabled(it) }
+                                        )
+                                        SettingsToggleRow(
+                                            title = "Auto Bit-Perfect on USB DAC Attach",
+                                            subtitle = "Automatically request bit-perfect USB mixer when a DAC is plugged in (Android 14+)",
+                                            checked = state.autoEngageUsbDac,
+                                            onCheckedChange = { controller.setUsbBtPref(autoEngageUsbDac = it) }
+                                        )
+                                        SettingsToggleRow(
+                                            title = "Moving Covers During Bit-Perfect",
+                                            subtitle = "Keep animated covers paused during bit-perfect output when off to avoid glitches",
+                                            checked = state.motionArtDuringBitPerfect,
+                                            onCheckedChange = { controller.setUsbBtPref(motionArtDuringBitPerfect = it) }
+                                        )
+                                        SettingsToggleRow(
+                                            title = "Pause on USB DAC Attach",
+                                            subtitle = "Pause playback when a USB DAC is connected",
+                                            checked = state.pauseOnUsbAttach,
+                                            onCheckedChange = { controller.setUsbBtPref(pauseOnUsbAttach = it) }
+                                        )
+                                        SettingsToggleRow(
+                                            title = "Pause on USB DAC Detach",
+                                            subtitle = "Prevent blasting speakers when unplugging a DAC",
+                                            checked = state.pauseOnUsbDetach,
+                                            onCheckedChange = { controller.setUsbBtPref(pauseOnUsbDetach = it) }
+                                        )
+                                    }
+
+                                    // Bluetooth & Connection Behavior
+                                    Column(
+                                        modifier = Modifier.fillMaxWidth().lokalSurface(cornerRadius = LokalRadius.Lg).padding(16.dp),
+                                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                                    ) {
+                                        Text("Bluetooth & Connection Behavior", style = MaterialTheme.typography.titleMedium, color = palette.textPrimary)
+                                        SettingsToggleRow(
+                                            title = "Pause on Bluetooth Disconnect",
+                                            subtitle = "Stop playback automatically when headphones or speaker disconnect",
+                                            checked = state.pauseOnBtDisconnect,
+                                            onCheckedChange = { controller.setUsbBtPref(pauseOnBtDisconnect = it) }
+                                        )
+                                        SettingsToggleRow(
+                                            title = "Resume on Bluetooth Reconnect",
+                                            subtitle = "Resume the active track when your Bluetooth device reconnects",
+                                            checked = state.resumeOnBtReconnect,
+                                            onCheckedChange = { controller.setUsbBtPref(resumeOnBtReconnect = it) }
+                                        )
+                                    }
+
                                     SettingsPillChoiceRow(
                                         title = "Streaming Quality Ceiling",
                                         subtitle = "Cap bandwidth for remote streams",
@@ -493,7 +666,7 @@ fun SettingsScreen(
                                     // Real Dolby Atmos Streaming (Tidal & Amazon Music — E-AC-3 JOC / AC-4)
                                     val caps = state.atmosCapabilities
                                     Column(
-                                        modifier = Modifier.fillMaxWidth().lokalSurface(cornerRadius = LokalRadius.Lg).padding(14.dp),
+                                        modifier = Modifier.fillMaxWidth().lokalSurface(cornerRadius = LokalRadius.Lg).padding(16.dp),
                                         verticalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
                                         Text("Dolby Atmos Streaming (Tidal & Amazon Music)", style = MaterialTheme.typography.titleMedium, color = palette.textPrimary)
@@ -523,12 +696,12 @@ fun SettingsScreen(
                                     }
 
                                     Column(
-                                        modifier = Modifier.fillMaxWidth().lokalSurface2(cornerRadius = LokalRadius.Lg).padding(14.dp),
+                                        modifier = Modifier.fillMaxWidth().lokalSurface2(cornerRadius = LokalRadius.Lg).padding(16.dp),
                                         verticalArrangement = Arrangement.spacedBy(4.dp)
                                     ) {
                                         Text("Honest Signal Path Policy", fontSize = LokalType.BodyLarge, fontWeight = FontWeight.SemiBold, color = palette.warning)
                                         Text(
-                                            "Lokal Native Android plays through Media3 ExoPlayer routed via the Android OS mixer (AudioFlinger). OS-mixed, EQ, AutoEQ, LokalAtmos spatial DSP, ReplayGain, and speed-adjusted audio are always honestly labeled Non-Bit-Perfect. Exclusive USB UAC2 DAC transport is never mocked.",
+                                            "Lokal Native Android reports Bit-Perfect strictly when Android 14+ confirms MIXER_BEHAVIOR_BIT_PERFECT on a connected USB DAC with lossless PCM and zero DSP. OS-mixed, EQ, ReplayGain, Crossfade, Skip Silence, Bluetooth, and speed-adjusted audio are always honestly labeled Non-Bit-Perfect.",
                                             fontSize = LokalType.Small,
                                             color = palette.textSecondary
                                         )
@@ -549,6 +722,78 @@ fun SettingsScreen(
                                         Column {
                                             Text("$lossless", style = MaterialTheme.typography.headlineMedium, color = palette.accent)
                                             Text("Verified Lossless", fontSize = LokalType.Small, color = palette.textSecondary)
+                                        }
+                                    }
+
+                                    // Music Library Folders (Issue #691: avoid voice notes / ringtones + folder cover art detection)
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .lokalSurface2(cornerRadius = LokalRadius.Lg)
+                                            .padding(16.dp),
+                                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                                    ) {
+                                        Text(
+                                            "Music Library Folders",
+                                            fontSize = LokalType.BodyLarge,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = palette.textPrimary
+                                        )
+                                        Text(
+                                            if (state.customMusicFolders.isEmpty()) {
+                                                "Scanning all device audio folders. Pick specific folders to exclude voice recordings, WhatsApp audio, or game files. Non-embedded folder covers (.jpg, .png, .webp) are detected automatically."
+                                            } else {
+                                                "Only scanning the folders listed below. Non-embedded folder covers (.jpg, .png, .webp) are detected automatically."
+                                            },
+                                            fontSize = LokalType.Small,
+                                            color = palette.textSecondary
+                                        )
+                                        state.customMusicFolders.forEach { folder ->
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .lokalSurface(cornerRadius = LokalRadius.Md)
+                                                    .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.SpaceBetween
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.weight(1f),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                                ) {
+                                                    Icon(Icons.Default.Folder, contentDescription = null, tint = palette.accent, modifier = Modifier.size(18.dp))
+                                                    Text(
+                                                        folder,
+                                                        fontSize = LokalType.Small,
+                                                        fontWeight = FontWeight.Medium,
+                                                        color = palette.textPrimary,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
+                                                IconButton(
+                                                    onClick = { controller.removeCustomMusicFolder(folder) },
+                                                    modifier = Modifier.size(48.dp)
+                                                ) {
+                                                    Icon(Icons.Default.Close, contentDescription = "Remove $folder", tint = palette.textSecondary, modifier = Modifier.size(18.dp))
+                                                }
+                                            }
+                                        }
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            OutlinedButton(
+                                                onClick = { folderPickerLauncher.launch(null) },
+                                                shape = RoundedCornerShape(50)
+                                            ) {
+                                                Icon(Icons.Default.CreateNewFolder, contentDescription = null, tint = palette.accent, modifier = Modifier.size(16.dp))
+                                                Spacer(Modifier.width(6.dp))
+                                                Text("Add Folder", color = palette.accent, fontSize = LokalType.Small)
+                                            }
+                                            if (state.customMusicFolders.isNotEmpty()) {
+                                                TextButton(onClick = { controller.clearCustomMusicFolders() }) {
+                                                    Text("All Folders", color = palette.textSecondary, fontSize = LokalType.Small)
+                                                }
+                                            }
                                         }
                                     }
 
