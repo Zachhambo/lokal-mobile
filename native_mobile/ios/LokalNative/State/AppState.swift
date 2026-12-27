@@ -768,7 +768,7 @@ final class AppState: ObservableObject {
                         _ = self.core.dispatchRaw(op: "add_track_to_playlist", payload: ["playlist_id": pid, "track_id": tid])
                     }
                 }
-                let updatedPlaylists = self.core.dispatchDecode(op: "list_playlists", as: [Playlist].self) ?? self.playlists
+                let updatedPlaylists = self.core.dispatchDecode(op: "list_playlists", as: [PlaylistModel].self) ?? self.playlists
                 DispatchQueue.main.async {
                     self.playlists = updatedPlaylists
                     completion(matched.count, entries.count)
