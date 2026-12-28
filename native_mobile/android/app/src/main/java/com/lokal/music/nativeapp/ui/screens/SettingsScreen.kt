@@ -423,6 +423,20 @@ fun SettingsScreen(
                                         }
                                     }
 
+                                    run {
+                                        val uiPrefs = remember { context.getSharedPreferences("lokal_ui", Context.MODE_PRIVATE) }
+                                        var autoOnline by remember { mutableStateOf(uiPrefs.getBoolean("auto_online_albums", true)) }
+                                        SettingsToggleRow(
+                                            title = "Auto-load online album & artist info",
+                                            subtitle = "Fetch the online catalogue automatically when opening albums and artists",
+                                            checked = autoOnline,
+                                            onCheckedChange = {
+                                                autoOnline = it
+                                                uiPrefs.edit().putBoolean("auto_online_albums", it).apply()
+                                            }
+                                        )
+                                    }
+
                                     SettingsPillChoiceRow(
                                         title = "Seekbar Style",
                                         subtitle = "Bars, flowing sine wave, pixel matrix, pill, or hairline",

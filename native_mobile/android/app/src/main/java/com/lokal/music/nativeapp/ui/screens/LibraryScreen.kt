@@ -256,8 +256,12 @@ fun LibraryScreen(
     val artists = remember(state.tracks, state.followedArtists) {
         val map = LinkedHashMap<String, MutableList<Track>>()
         state.tracks.forEach { t ->
-            val name = t.artist.ifBlank { "Unknown Artist" }
-            map.getOrPut(name) { mutableListOf() }.add(t)
+            val names = splitArtistCredits(t.artist).ifEmpty { listOf("Unknown Artist") }
+            names.forEach { raw ->
+                val name = raw.ifBlank { "Unknown Artist" }
+                val key = map.keys.firstOrNull { it.equals(name, ignoreCase = true) } ?: name
+                map.getOrPut(key) { mutableListOf() }.add(t)
+            }
         }
         state.followedArtists.forEach { name ->
             if (name.isNotBlank() && map.keys.none { it.equals(name, ignoreCase = true) }) {

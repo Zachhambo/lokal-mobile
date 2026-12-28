@@ -130,8 +130,11 @@ fun MusicDetailScreen(
         is DetailDestination.Album -> destination.artist
     }
 
+    val autoOnlinePref = androidx.compose.ui.platform.LocalContext.current
+        .getSharedPreferences("lokal_ui", android.content.Context.MODE_PRIVATE)
+        .getBoolean("auto_online_albums", true)
     var onlineEnabled by remember(destination) { mutableStateOf(destination.let {
-        when (it) {
+        autoOnlinePref && when (it) {
             is DetailDestination.Artist -> it.initialOnline
             is DetailDestination.Album -> it.initialOnline
         }
