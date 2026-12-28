@@ -153,6 +153,8 @@ import com.lokal.music.nativeapp.audio.ResolvedNativeVideo
 import com.lokal.music.nativeapp.audio.formatTimeMs
 import com.lokal.music.nativeapp.model.*
 import com.lokal.music.nativeapp.ui.components.AmbientMeshBackdrop
+import com.lokal.music.nativeapp.ui.components.FastBlurredArtwork
+import com.lokal.music.nativeapp.ui.components.FastBlurredFrame
 import com.lokal.music.nativeapp.ui.components.LyricBreakDots
 import com.lokal.music.nativeapp.ui.components.LyricMotionLine
 import com.lokal.music.nativeapp.ui.components.rememberSwipeToSkipState
@@ -493,17 +495,11 @@ fun NowPlayingFullSheet(
             )
             val dynamicBgFrame = if (videoStageOpen) liveVideoFrame else liveMotionFrame
             if (dynamicBgFrame != null && state.renderingBudget == RenderingBudget.FULL && !reducedMotion) {
-                Image(
-                    bitmap = dynamicBgFrame,
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    filterQuality = FilterQuality.Medium,
+                FastBlurredFrame(
+                    frame = dynamicBgFrame,
+                    radius = 7,
                     modifier = Modifier
                         .fillMaxSize()
-                        .let { m ->
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) m.blur(72.dp)
-                            else m.alpha(0.45f)
-                        }
                         .graphicsLayer {
                             scaleX = 1.4f
                             scaleY = 1.4f
@@ -596,33 +592,22 @@ fun NowPlayingFullSheet(
                             val reflectionTop = (bannerHeight - 96.dp).coerceAtLeast(0.dp)
                             val reflectionHeight = (maxHeight - reflectionTop).coerceAtLeast(180.dp)
 
-                            // Downsampled ambient base glow (follows live moving cover frames when available!)
+                            // Pre-blurred ambient base glow (follows live moving cover frames when available; 0 RenderEffect!)
                             val baseLiveFrame = liveMotionFrame
                             if (baseLiveFrame != null) {
-                                Image(
-                                    bitmap = baseLiveFrame,
-                                    contentDescription = null,
-                                    contentScale = ContentScale.Crop,
-                                    filterQuality = FilterQuality.Medium,
+                                FastBlurredFrame(
+                                    frame = baseLiveFrame,
+                                    radius = 8,
                                     modifier = Modifier
                                         .fillMaxSize()
-                                        .let { m ->
-                                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) m.blur(84.dp)
-                                            else m.alpha(0.45f)
-                                        }
                                         .graphicsLayer { scaleX = 1.45f; scaleY = 1.45f; alpha = 0.68f }
                                 )
                             } else {
-                                AsyncImage(
-                                    model = glowRequest,
-                                    contentDescription = null,
-                                    contentScale = ContentScale.Crop,
+                                FastBlurredArtwork(
+                                    artworkUri = uri,
+                                    radius = 8,
                                     modifier = Modifier
                                         .fillMaxSize()
-                                        .let { m ->
-                                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) m.blur(84.dp)
-                                            else m.alpha(0.45f)
-                                        }
                                         .graphicsLayer { scaleX = 1.45f; scaleY = 1.45f; alpha = 0.65f }
                                 )
                             }
@@ -642,33 +627,22 @@ fun NowPlayingFullSheet(
                                     }
                             ) {
                                 if (baseLiveFrame != null) {
-                                    Image(
-                                        bitmap = baseLiveFrame,
-                                        contentDescription = null,
-                                        contentScale = ContentScale.Crop,
-                                        filterQuality = FilterQuality.Medium,
+                                    FastBlurredFrame(
+                                        frame = baseLiveFrame,
+                                        radius = 5,
                                         modifier = Modifier
                                             .fillMaxSize()
-                                            .let { m ->
-                                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) m.blur(46.dp)
-                                                else m.alpha(0.55f)
-                                            }
                                             .graphicsLayer {
                                                 scaleY = -1.16f
                                                 scaleX = 1.12f
                                             }
                                     )
                                 } else {
-                                    AsyncImage(
-                                        model = reflectRequest,
-                                        contentDescription = null,
-                                        contentScale = ContentScale.Crop,
+                                    FastBlurredArtwork(
+                                        artworkUri = uri,
+                                        radius = 5,
                                         modifier = Modifier
                                             .fillMaxSize()
-                                            .let { m ->
-                                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) m.blur(46.dp)
-                                                else m.alpha(0.55f)
-                                            }
                                             .graphicsLayer {
                                                 scaleY = -1.16f
                                                 scaleX = 1.12f
@@ -2969,11 +2943,9 @@ private fun VideoStageBox(
             ) {
                 val frame = liveFrame
                 if (frame != null) {
-                    Image(
-                        bitmap = frame,
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        filterQuality = FilterQuality.Medium,
+                    FastBlurredFrame(
+                        frame = frame,
+                        radius = 5,
                         modifier = Modifier
                             .fillMaxSize()
                             .graphicsLayer {
@@ -2981,26 +2953,17 @@ private fun VideoStageBox(
                                 scaleY = 1.32f
                                 alpha = 0.84f
                             }
-                            .let { m ->
-                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) m.blur(44.dp)
-                                else m.alpha(0.50f)
-                            }
                     )
                 } else {
-                    AsyncImage(
-                        model = ambientThumbUrl,
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
+                    FastBlurredArtwork(
+                        artworkUri = ambientThumbUrl,
+                        radius = 5,
                         modifier = Modifier
                             .fillMaxSize()
                             .graphicsLayer {
                                 scaleX = 1.18f
                                 scaleY = 1.32f
                                 alpha = 0.78f
-                            }
-                            .let { m ->
-                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) m.blur(44.dp)
-                                else m.alpha(0.45f)
                             }
                     )
                 }
@@ -3134,17 +3097,12 @@ private fun SpaceModeOverlay(
                                 .build()
                         }
                         Box(modifier = Modifier.fillMaxSize()) {
-                            // Layer 1: Full-screen downsampled ambient blur
-                            AsyncImage(
-                                model = glowRequest,
-                                contentDescription = null,
-                                contentScale = ContentScale.Crop,
+                            // Layer 1: Full-screen pre-blurred ambient wash (0 RenderEffect!)
+                            FastBlurredArtwork(
+                                artworkUri = uri,
+                                radius = 8,
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .let { m ->
-                                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) m.blur(84.dp)
-                                        else m.alpha(0.45f)
-                                    }
                                     .graphicsLayer {
                                         scaleX = 1.4f
                                         scaleY = 1.4f
@@ -3166,16 +3124,11 @@ private fun SpaceModeOverlay(
                                         drawRect(brush = spaceReflectionMaskBrush, blendMode = BlendMode.DstIn)
                                     }
                             ) {
-                                AsyncImage(
-                                    model = reflectRequest,
-                                    contentDescription = null,
-                                    contentScale = ContentScale.Crop,
+                                FastBlurredArtwork(
+                                    artworkUri = uri,
+                                    radius = 5,
                                     modifier = Modifier
                                         .fillMaxSize()
-                                        .let { m ->
-                                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) m.blur(52.dp)
-                                            else m.alpha(0.50f)
-                                        }
                                         .graphicsLayer {
                                             scaleY = -1f
                                             scaleX = 1.08f

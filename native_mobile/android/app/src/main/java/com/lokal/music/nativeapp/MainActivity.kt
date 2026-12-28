@@ -421,12 +421,16 @@ private fun LokalNativeRoot(controller: PlayerController) {
                     .fillMaxHeight()
                     .nestedScroll(dockScrollConnection)
                     .onGloballyPositioned { coords -> backdropOriginInRoot = coords.positionInRoot() }
-                    // Record live backdrop for Flutter's clear refractive glass dock (zero blur!).
+                    // Record live backdrop for clear refractive glass dock; skip entirely when Now Playing covers the screen.
                     .drawWithContent {
-                        backdropLayer.record {
-                            this@drawWithContent.drawContent()
+                        if (dockOccluded) {
+                            drawContent()
+                        } else {
+                            backdropLayer.record {
+                                this@drawWithContent.drawContent()
+                            }
+                            drawLayer(backdropLayer)
                         }
-                        drawLayer(backdropLayer)
                     }
             ) {
                 // Keep Crossfade mounted as the base layer so Back from Detail/Settings never resets Cover Flow or Library state.

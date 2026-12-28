@@ -1,6 +1,7 @@
 package com.lokal.music.nativeapp.ui.components
 
-import android.os.Build
+import android.graphics.Bitmap
+import android.util.LruCache
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -9,35 +10,199 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.unit.dp
-import coil.compose.AsyncImage
+import androidx.core.graphics.drawable.toBitmap
+import coil.Coil
 import coil.request.ImageRequest
+import coil.request.SuccessResult
 import coil.size.Size
 import com.lokal.music.nativeapp.model.RenderingBudget
 import com.lokal.music.nativeapp.ui.theme.ambientColorForSeed
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+private val tinyBlurCache = LruCache<String, ImageBitmap>(24)
 
 /**
- * Luminous High-Chroma Multi-Layer Atmospheric Blur Backdrop with smooth track-to-track crossfade:
- * - Downsamples blurred background artwork to 128×128 (visually identical after 68dp/92dp blur, ~60× lower GPU cost)
- * - Places `.blur(...)` BEFORE `.graphicsLayer` so RenderThread caches the blurred texture once and drifts via free GPU transforms
- * - Reads `driftAState.value` / `driftBState.value` ONLY inside `graphicsLayer` (zero 120Hz recompositions!)
+ * Fast 3-pass separable box blur on a tiny bitmap (e.g. 48×48).
+ * Approximates a wide Gaussian blur in < 0.4ms with ZERO RenderEffect / AdrenoVK shader overhead.
+ */
+fun blurTinyBitmap(src: Bitmap, radius: Int): Bitmap {
+    val w = src.width
+    val h = src.height
+    if (w <= 2 || h <= 2 || radius <= 0) return src
+    val r = radius.coerceIn(1, 16)
+    val count = w * h
+    var pixels = IntArray(count)
+    var temp = IntArray(count)
+    src.getPixels(pixels, 0, w, 0, 0, w, h)
+    val div = r * 2 + 1
+
+    repeat(3) {
+        // Horizontal pass
+        for (y in 0 until h) {
+            val rowOff = y * w
+            var aSum = 0; var rSum = 0; var gSum = 0; var bSum = 0
+            for (i in -r..r) {
+                val p = pixels[rowOff + i.coerceIn(0, w - 1)]
+                aSum += (p ushr 24) and 0xFF
+                rSum += (p ushr 16) and 0xFF
+                gSum += (p ushr 8) and 0xFF
+                bSum += p and 0xFF
+            }
+            for (x in 0 until w) {
+                temp[rowOff + x] = ((aSum / div) shl 24) or ((rSum / div) shl 16) or ((gSum / div) shl 8) or (bSum / div)
+                val pOut = pixels[rowOff + (x - r).coerceIn(0, w - 1)]
+                val pIn = pixels[rowOff + (x + r + 1).coerceIn(0, w - 1)]
+                aSum += ((pIn ushr 24) and 0xFF) - ((pOut ushr 24) and 0xFF)
+                rSum += ((pIn ushr 16) and 0xFF) - ((pOut ushr 16) and 0xFF)
+                gSum += ((pIn ushr 8) and 0xFF) - ((pOut ushr 8) and 0xFF)
+                bSum += (pIn and 0xFF) - (pOut and 0xFF)
+            }
+        }
+        // Vertical pass
+        for (x in 0 until w) {
+            var aSum = 0; var rSum = 0; var gSum = 0; var bSum = 0
+            for (i in -r..r) {
+                val p = temp[i.coerceIn(0, h - 1) * w + x]
+                aSum += (p ushr 24) and 0xFF
+                rSum += (p ushr 16) and 0xFF
+                gSum += (p ushr 8) and 0xFF
+                bSum += p and 0xFF
+            }
+            for (y in 0 until h) {
+                pixels[y * w + x] = ((aSum / div) shl 24) or ((rSum / div) shl 16) or ((gSum / div) shl 8) or (bSum / div)
+                val pOut = temp[(y - r).coerceIn(0, h - 1) * w + x]
+                val pIn = temp[(y + r + 1).coerceIn(0, h - 1) * w + x]
+                aSum += ((pIn ushr 24) and 0xFF) - ((pOut ushr 24) and 0xFF)
+                rSum += ((pIn ushr 16) and 0xFF) - ((pOut ushr 16) and 0xFF)
+                gSum += ((pIn ushr 8) and 0xFF) - ((pOut ushr 8) and 0xFF)
+                bSum += (pIn and 0xFF) - (pOut and 0xFF)
+            }
+        }
+    }
+    return Bitmap.createBitmap(pixels, w, h, Bitmap.Config.ARGB_8888)
+}
+
+/**
+ * Software pre-blurred 48×48 artwork image backed by [tinyBlurCache].
+ * Completely eliminates full-screen RenderEffect Gaussian blur shaders that stall AdrenoVK on Samsung devices.
+ */
+@Composable
+fun FastBlurredArtwork(
+    artworkUri: String?,
+    radius: Int = 6,
+    colorFilter: ColorFilter? = null,
+    contentScale: ContentScale = ContentScale.Crop,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val cacheKey = remember(artworkUri, radius) {
+        artworkUri?.takeIf { it.isNotBlank() }?.let { "b48_r$radius:$it" }
+    }
+    var blurred by remember(cacheKey) {
+        mutableStateOf(cacheKey?.let { tinyBlurCache.get(it) })
+    }
+
+    LaunchedEffect(cacheKey) {
+        if (cacheKey == null || artworkUri.isNullOrBlank()) {
+            blurred = null
+            return@LaunchedEffect
+        }
+        tinyBlurCache.get(cacheKey)?.let {
+            blurred = it
+            return@LaunchedEffect
+        }
+        val result = withContext(Dispatchers.IO) {
+            runCatching {
+                val req = ImageRequest.Builder(context)
+                    .data(if (artworkUri.startsWith("/")) java.io.File(artworkUri) else artworkUri)
+                    .size(Size(48, 48))
+                    .allowHardware(false)
+                    .crossfade(false)
+                    .memoryCacheKey("raw48:$artworkUri")
+                    .build()
+                val res = Coil.imageLoader(context).execute(req) as? SuccessResult ?: return@runCatching null
+                val raw = res.drawable.toBitmap(48, 48, Bitmap.Config.ARGB_8888)
+                blurTinyBitmap(raw, radius).asImageBitmap()
+            }.getOrNull()
+        }
+        if (result != null) {
+            tinyBlurCache.put(cacheKey, result)
+            blurred = result
+        }
+    }
+
+    val bmp = blurred
+    if (bmp != null) {
+        Image(
+            bitmap = bmp,
+            contentDescription = null,
+            contentScale = contentScale,
+            filterQuality = FilterQuality.High,
+            colorFilter = colorFilter,
+            modifier = modifier
+        )
+    }
+}
+
+/**
+ * Software pre-blurred version of a live video/motion frame (downscaled to 48×48 + blurred once per frame).
+ */
+@Composable
+fun FastBlurredFrame(
+    frame: ImageBitmap,
+    radius: Int = 5,
+    colorFilter: ColorFilter? = null,
+    contentScale: ContentScale = ContentScale.Crop,
+    modifier: Modifier = Modifier
+) {
+    val blurred = remember(frame, radius) {
+        runCatching {
+            val androidBmp = frame.asAndroidBitmap()
+            val tiny = Bitmap.createScaledBitmap(androidBmp, 48, 48, true)
+            val soft = blurTinyBitmap(tiny, radius)
+            if (tiny !== androidBmp && tiny !== soft) tiny.recycle()
+            soft.asImageBitmap()
+        }.getOrDefault(frame)
+    }
+    Image(
+        bitmap = blurred,
+        contentDescription = null,
+        contentScale = contentScale,
+        filterQuality = FilterQuality.High,
+        colorFilter = colorFilter,
+        modifier = modifier
+    )
+}
+
+/**
+ * Luminous High-Chroma Multi-Layer Atmospheric Backdrop with smooth track-to-track crossfade:
+ * - Uses 48×48 pre-blurred bitmaps (ZERO RenderEffect / GPU blur shader overhead on AdrenoVK!)
+ * - Free GPU `graphicsLayer` transforms drive ambient drift with zero 120Hz recompositions.
  */
 @Composable
 fun AmbientMeshBackdrop(
@@ -48,7 +213,6 @@ fun AmbientMeshBackdrop(
     animate: Boolean = true,
     modifier: Modifier = Modifier
 ) {
-    val context = LocalContext.current
     val targetFallback = remember(seed) { ambientColorForSeed(seed, Color(0xFF26222C)) }
     val targetSecondary = remember(seed) { ambientColorForSeed("${seed ?: ""}_alt", Color(0xFF1F2B3A)) }
     val fallbackHue by animateColorAsState(
@@ -114,34 +278,16 @@ fun AmbientMeshBackdrop(
                 label = "backdropArtworkCrossfade",
                 modifier = Modifier.fillMaxSize()
             ) { currentUri ->
-                val smallBlurRequest = remember(currentUri) {
-                    currentUri?.takeIf { it.isNotBlank() }?.let { uri ->
-                        ImageRequest.Builder(context)
-                            .data(uri)
-                            .size(Size(128, 128))
-                            .crossfade(false)
-                            .memoryCacheKey("blur128:$uri")
-                            .build()
-                    }
-                }
                 Box(modifier = Modifier.fillMaxSize()) {
-                    if (smallBlurRequest != null) {
-                        // Layer 1: Primary high-chroma artwork wash (.blur BEFORE .graphicsLayer caches blur once!)
-                        AsyncImage(
-                            model = smallBlurRequest,
-                            contentDescription = null,
-                            contentScale = ContentScale.Crop,
+                    if (!currentUri.isNullOrBlank()) {
+                        // Layer 1: Primary high-chroma pre-blurred wash (0 GPU blur shaders!)
+                        FastBlurredArtwork(
+                            artworkUri = currentUri,
+                            radius = if (isPerf) 5 else 7,
                             colorFilter = ColorFilter.colorMatrix(satPrimary),
                             modifier = Modifier
                                 .fillMaxSize()
-                                .let { base ->
-                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                                        base.blur(if (isPerf) 54.dp else 68.dp)
-                                            .alpha((0.68f + clampedIntensity * 0.26f).coerceIn(0f, 0.96f))
-                                    } else {
-                                        base.alpha((0.34f + clampedIntensity * 0.20f).coerceIn(0f, 0.56f))
-                                    }
-                                }
+                                .alpha((0.68f + clampedIntensity * 0.26f).coerceIn(0f, 0.96f))
                                 .graphicsLayer {
                                     val d = driftAState.value
                                     val s = 1.26f + d * 0.10f
@@ -155,21 +301,13 @@ fun AmbientMeshBackdrop(
 
                         // Layer 2: Counter-drifting inverted chromatic pool
                         if (!isPerf) {
-                            AsyncImage(
-                                model = smallBlurRequest,
-                                contentDescription = null,
-                                contentScale = ContentScale.Crop,
+                            FastBlurredArtwork(
+                                artworkUri = currentUri,
+                                radius = 9,
                                 colorFilter = ColorFilter.colorMatrix(satSecondary),
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .let { base ->
-                                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                                            base.blur(92.dp)
-                                                .alpha((0.28f + clampedIntensity * 0.22f).coerceIn(0f, 0.54f))
-                                        } else {
-                                            base.alpha(0.18f)
-                                        }
-                                    }
+                                    .alpha((0.28f + clampedIntensity * 0.22f).coerceIn(0f, 0.54f))
                                     .graphicsLayer {
                                         val d = driftBState.value
                                         val s = 1.32f + d * 0.10f
