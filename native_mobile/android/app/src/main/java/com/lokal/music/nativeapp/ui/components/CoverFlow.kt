@@ -676,19 +676,8 @@ private fun CoverSleeveArtwork(
         contentAlignment = Alignment.Center
     ) {
         if (!album.artworkUri.isNullOrBlank()) {
-            val ctx = androidx.compose.ui.platform.LocalContext.current
-            val req = remember(album.artworkUri) {
-                val uri = album.artworkUri.orEmpty()
-                coil.request.ImageRequest.Builder(ctx)
-                    .data(if (uri.startsWith("/")) java.io.File(uri) else uri)
-                    .size(coil.size.Size(384, 384))
-                    .memoryCacheKey("cf384:$uri")
-                    .diskCacheKey("cf384:$uri")
-                    .crossfade(false)
-                    .build()
-            }
             AsyncImage(
-                model = req,
+                model = album.artworkUri,
                 contentDescription = "${album.album} by ${album.artist}",
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
