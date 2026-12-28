@@ -154,6 +154,7 @@ fun Modifier.konnektedRefractiveGlass(
     backdropOriginInRoot: Offset = Offset.Zero
 ): Modifier = composed {
     val useLens = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+        !Build.MANUFACTURER.equals("samsung", ignoreCase = true) &&
         backdropLayer != null && !isUltra && !isPerf
     val lensShader = remember(useLens) {
         if (!useLens) null
