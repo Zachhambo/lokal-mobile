@@ -64,7 +64,18 @@ private enum class LibrarySectionTab(val label: String) {
     ARTISTS("Artists"),
     GENRES("Genres"),
     FOLDERS("Folders"),
-    PLAYLISTS("Playlists")
+    PLAYLISTS("Playlists"),
+    VIDEOS("Videos")
+}
+
+private enum class PlaylistSortOrder(val label: String) {
+    DEFAULT("Default order"),
+    TITLE_ASC("Title A–Z"),
+    TITLE_DESC("Title Z–A"),
+    ARTIST("Artist"),
+    ALBUM("Album"),
+    RECENT("Recently added"),
+    DURATION("Duration")
 }
 
 private enum class QualityFilter(val label: String) {
@@ -108,7 +119,8 @@ fun LibraryScreen(
     onScanLibrary: () -> Unit,
     onOpenSettings: () -> Unit,
     onAddToPlaylist: (Track) -> Unit,
-    onOpenDetail: (DetailDestination) -> Unit
+    onOpenDetail: (DetailDestination) -> Unit,
+    onOpenVideo: () -> Unit = {}
 ) {
     val palette = LocalLokalPalette.current
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -371,17 +383,14 @@ fun LibraryScreen(
             activeTrackId = state.currentTrack?.id,
             isPlaying = state.isPlaying,
             onBack = { openPlaylist = null },
-            onPlayAll = {
-                val list = if (isLiked) likedTracks else customTracks
-                if (list.isNotEmpty()) controller.playQueue(list, 0, source = if (isLiked) "Liked Songs" else playlistObj?.name ?: "Playlist")
+            onPlayAll = { ordered ->
+                if (ordered.isNotEmpty()) controller.playQueue(ordered, 0, source = if (isLiked) "Liked Songs" else playlistObj?.name ?: "Playlist")
             },
-            onShuffle = {
-                val list = if (isLiked) likedTracks else customTracks
-                if (list.isNotEmpty()) controller.playSmartShuffled(list, source = if (isLiked) "Liked Songs" else playlistObj?.name ?: "Playlist")
+            onShuffle = { ordered ->
+                if (ordered.isNotEmpty()) controller.playSmartShuffled(ordered, source = if (isLiked) "Liked Songs" else playlistObj?.name ?: "Playlist")
             },
-            onPlayTrack = { idx ->
-                val list = if (isLiked) likedTracks else customTracks
-                controller.playQueue(list, idx, source = if (isLiked) "Liked Songs" else playlistObj?.name ?: "Playlist")
+            onPlayTrack = { ordered, idx ->
+                controller.playQueue(ordered, idx, source = if (isLiked) "Liked Songs" else playlistObj?.name ?: "Playlist")
             },
             onToggleLike = { controller.toggleLike(it) },
             onPlayNext = { controller.playNext(it) },
@@ -1312,6 +1321,177 @@ fun LibraryScreen(
                         }
                     }
                 }
+
+                // MUSIC VIDEOS (16:9 thumbnail grid of matched/cached music videos)
+                LibrarySectionTab.VIDEOS -> {
+                    val videoEntries = remember(state.tracks, state.cachedMusicVideos) {
+                        state.tracks.mapNotNull { t ->
+                            val mv = state.cachedMusicVideos[t.id]
+                            if (mv != null && !mv.videoId.isNullOrBlank()) t to mv else null
+                        }
+                    }
+                    if (videoEntries.isEmpty()) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(horizontal = 28.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(72.dp)
+                                    .clip(RoundedCornerShape(22.dp))
+                                    .background(palette.accent.copy(alpha = 0.14f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    Icons.Default.OndemandVideo,
+                                    null,
+                                    tint = palette.accent,
+                                    modifier = Modifier.size(34.dp)
+                                )
+                            }
+                            Spacer(Modifier.height(14.dp))
+                            Text(
+                                "No Music Videos Found Yet",
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = palette.textPrimary
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                if (state.videoBatchScan.running) {
+                                    state.videoBatchScan.status ?: "Scanning music videos…"
+                                } else {
+                                    "Scan your library to match official music videos for your songs."
+                                },
+                                fontSize = LokalType.Body,
+                                color = palette.textSecondary
+                            )
+                            Spacer(Modifier.height(18.dp))
+                            Button(
+                                onClick = { controller.startOrCancelVideoBatchScan() },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = palette.accent,
+                                    contentColor = palette.onAccent
+                                ),
+                                shape = RoundedCornerShape(50)
+                            ) {
+                                Icon(
+                                    if (state.videoBatchScan.running) Icons.Default.Stop else Icons.Default.TravelExplore,
+                                    null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    if (state.videoBatchScan.running) "Stop Scan" else "Scan for Music Videos",
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+                    } else {
+                        LazyVerticalGrid(
+                            columns = GridCells.Fixed(if (isTablet) 3 else 2),
+                            contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 12.dp, bottom = 175.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(16.dp)
+                        ) {
+                            items(videoEntries, key = { (t, _) -> "vid_${t.id}" }) { (track, mv) ->
+                                val thumbUrl = mv.thumbnailUrl
+                                    ?: mv.videoId?.let { "https://i.ytimg.com/vi/$it/hqdefault.jpg" }
+                                    ?: track.artworkUri
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(LokalRadius.Lg))
+                                        .clickable {
+                                            val allVideoTracks = videoEntries.map { it.first }
+                                            val idx = allVideoTracks.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
+                                            controller.playQueue(allVideoTracks, idx, source = "Music Videos")
+                                            onOpenVideo()
+                                        },
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .aspectRatio(16f / 9f)
+                                            .clip(RoundedCornerShape(LokalRadius.Md))
+                                            .background(palette.surfaceElevated)
+                                    ) {
+                                        coil.compose.AsyncImage(
+                                            model = thumbUrl,
+                                            contentDescription = track.title,
+                                            contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .background(
+                                                    Brush.verticalGradient(
+                                                        listOf(Color.Transparent, Color.Black.copy(alpha = 0.55f))
+                                                    )
+                                                )
+                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .align(Alignment.Center)
+                                                .size(38.dp)
+                                                .clip(CircleShape)
+                                                .background(Color.Black.copy(alpha = 0.55f))
+                                                .border(1.dp, Color.White.copy(alpha = 0.28f), CircleShape),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                Icons.Default.PlayArrow,
+                                                null,
+                                                tint = Color.White,
+                                                modifier = Modifier.size(22.dp)
+                                            )
+                                        }
+                                        if (track.durationMs > 0L) {
+                                            val durSec = track.durationMs / 1000L
+                                            Box(
+                                                modifier = Modifier
+                                                    .align(Alignment.BottomEnd)
+                                                    .padding(6.dp)
+                                                    .clip(RoundedCornerShape(6.dp))
+                                                    .background(Color.Black.copy(alpha = 0.72f))
+                                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                                            ) {
+                                                Text(
+                                                    text = "%d:%02d".format(durSec / 60L, durSec % 60L),
+                                                    fontFamily = DMMonoFontFamily,
+                                                    fontSize = 10.sp,
+                                                    color = Color.White
+                                                )
+                                            }
+                                        }
+                                    }
+                                    Column(modifier = Modifier.padding(horizontal = 2.dp)) {
+                                        Text(
+                                            track.title,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = palette.textPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            track.artist,
+                                            fontSize = LokalType.Small,
+                                            color = palette.textSecondary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -1396,9 +1576,9 @@ private fun PlaylistFullScreenView(
     activeTrackId: String?,
     isPlaying: Boolean,
     onBack: () -> Unit,
-    onPlayAll: () -> Unit,
-    onShuffle: () -> Unit,
-    onPlayTrack: (Int) -> Unit,
+    onPlayAll: (List<Track>) -> Unit,
+    onShuffle: (List<Track>) -> Unit,
+    onPlayTrack: (List<Track>, Int) -> Unit,
     onToggleLike: (String) -> Unit,
     onPlayNext: (Track) -> Unit,
     onAddToQueue: (Track) -> Unit,
@@ -1411,8 +1591,21 @@ private fun PlaylistFullScreenView(
     val context = androidx.compose.ui.platform.LocalContext.current
     val scope = rememberCoroutineScope()
     var showMenu by remember { mutableStateOf(false) }
+    var showSortMenu by remember { mutableStateOf(false) }
+    var sortOrder by remember(title) { mutableStateOf(PlaylistSortOrder.DEFAULT) }
     var showRename by remember { mutableStateOf(false) }
     var renameDraft by remember(title) { mutableStateOf(title) }
+    val sortedTracks = remember(tracks, sortOrder) {
+        when (sortOrder) {
+            PlaylistSortOrder.DEFAULT -> tracks
+            PlaylistSortOrder.TITLE_ASC -> tracks.sortedBy { it.title.lowercase() }
+            PlaylistSortOrder.TITLE_DESC -> tracks.sortedByDescending { it.title.lowercase() }
+            PlaylistSortOrder.ARTIST -> tracks.sortedBy { it.artist.lowercase() }
+            PlaylistSortOrder.ALBUM -> tracks.sortedBy { it.album.lowercase() }
+            PlaylistSortOrder.RECENT -> tracks.sortedByDescending { it.addedAt }
+            PlaylistSortOrder.DURATION -> tracks.sortedByDescending { it.durationMs }
+        }
+    }
     val heroArt = tracks.firstOrNull { !it.artworkUri.isNullOrBlank() }?.artworkUri
 
     Column(
@@ -1441,8 +1634,42 @@ private fun PlaylistFullScreenView(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     LokalGlassCircleButton(icon = Icons.Default.ArrowBack, contentDescription = "Back", onClick = onBack)
-                    if (isCustom) {
-                        LokalGlassCircleButton(icon = Icons.Default.MoreHoriz, contentDescription = "Playlist options", onClick = { showMenu = true })
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Box {
+                            LokalGlassCircleButton(
+                                icon = Icons.Default.SwapVert,
+                                contentDescription = "Sort playlist",
+                                onClick = { showSortMenu = true }
+                            )
+                            DropdownMenu(
+                                expanded = showSortMenu,
+                                onDismissRequest = { showSortMenu = false },
+                                modifier = Modifier.background(palette.surfaceElevated)
+                            ) {
+                                PlaylistSortOrder.entries.forEach { opt ->
+                                    val selected = sortOrder == opt
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                opt.label,
+                                                color = if (selected) palette.accent else palette.textPrimary,
+                                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
+                                            )
+                                        },
+                                        trailingIcon = {
+                                            if (selected) Icon(Icons.Default.Check, null, tint = palette.accent, modifier = Modifier.size(16.dp))
+                                        },
+                                        onClick = {
+                                            sortOrder = opt
+                                            showSortMenu = false
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                        if (isCustom) {
+                            LokalGlassCircleButton(icon = Icons.Default.MoreHoriz, contentDescription = "Playlist options", onClick = { showMenu = true })
+                        }
                     }
                 }
 
@@ -1478,8 +1705,8 @@ private fun PlaylistFullScreenView(
 
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                     Button(
-                        onClick = onPlayAll,
-                        enabled = tracks.isNotEmpty(),
+                        onClick = { onPlayAll(sortedTracks) },
+                        enabled = sortedTracks.isNotEmpty(),
                         colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.onAccent),
                         shape = RoundedCornerShape(16.dp),
                         modifier = Modifier.weight(1f).height(50.dp)
@@ -1489,8 +1716,8 @@ private fun PlaylistFullScreenView(
                         Text("Play", fontWeight = FontWeight.Bold)
                     }
                     OutlinedButton(
-                        onClick = onShuffle,
-                        enabled = tracks.isNotEmpty(),
+                        onClick = { onShuffle(sortedTracks) },
+                        enabled = sortedTracks.isNotEmpty(),
                         shape = RoundedCornerShape(16.dp),
                         modifier = Modifier.weight(1f).height(50.dp)
                     ) {
@@ -1506,7 +1733,7 @@ private fun PlaylistFullScreenView(
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator(color = palette.accent)
             }
-        } else if (tracks.isEmpty()) {
+        } else if (sortedTracks.isEmpty()) {
             Box(modifier = Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
                 Text(
                     if (isCustom) "No songs in this playlist yet. Add tracks from any song menu."
@@ -1517,7 +1744,7 @@ private fun PlaylistFullScreenView(
             }
         } else {
             LazyColumn(contentPadding = PaddingValues(start = 10.dp, end = 10.dp, bottom = 175.dp)) {
-                itemsIndexed(tracks, key = { idx, t -> "${t.id}_$idx" }) { idx, track ->
+                itemsIndexed(sortedTracks, key = { idx, t -> "${t.id}_$idx" }) { idx, track ->
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                         Box(modifier = Modifier.weight(1f)) {
                             TrackRow(
@@ -1525,7 +1752,7 @@ private fun PlaylistFullScreenView(
                                 index = idx,
                                 isActive = activeTrackId == track.id,
                                 isPlaying = isPlaying,
-                                onClick = { onPlayTrack(idx) },
+                                onClick = { onPlayTrack(sortedTracks, idx) },
                                 onToggleLike = { onToggleLike(track.id) },
                                 onPlayNext = { onPlayNext(track) },
                                 onAddToQueue = { onAddToQueue(track) },

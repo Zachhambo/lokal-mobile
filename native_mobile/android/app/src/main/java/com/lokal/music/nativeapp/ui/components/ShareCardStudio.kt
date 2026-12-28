@@ -385,7 +385,7 @@ private suspend fun loadArtworkBitmap(context: Context, artworkUri: String?): Bi
             .size(1080, 1080)
             .allowHardware(false)
             .build()
-        val result = ImageLoader(context).execute(req)
+        val result = coil.Coil.imageLoader(context).execute(req)
         (result as? SuccessResult)?.drawable?.toBitmap(config = Bitmap.Config.ARGB_8888)
     }.getOrNull()
 }
@@ -519,14 +519,19 @@ private fun renderShareCardBitmap(
             canvas.save(); canvas.translate(68f, 1054f); titleLayout.draw(canvas); canvas.restore()
 
             val artistY = 1054f + titleLayout.height + 18f
-            val artistPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = AColor.argb(220, 255, 255, 255); textSize = 44f; typeface = medType }
-            canvas.drawText(track.artist, 68f, artistY + 34f, artistPaint)
+            val artistTp = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = AColor.argb(220, 255, 255, 255); textSize = 44f; typeface = medType }
+            val artistLayout = StaticLayout.Builder.obtain(track.artist, 0, track.artist.length, artistTp, CARD_W - 136)
+                .setMaxLines(1).setEllipsize(android.text.TextUtils.TruncateAt.END).build()
+            canvas.save(); canvas.translate(68f, artistY); artistLayout.draw(canvas); canvas.restore()
 
             if (track.album.isNotBlank()) {
-                val albPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                val albText = track.album.uppercase()
+                val albTp = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
                     color = AColor.argb(165, 255, 255, 255); textSize = 30f; typeface = monoType; letterSpacing = 0.08f
                 }
-                canvas.drawText(track.album.uppercase(), 68f, artistY + 94f, albPaint)
+                val albLayout = StaticLayout.Builder.obtain(albText, 0, albText.length, albTp, CARD_W - 136)
+                    .setMaxLines(1).setEllipsize(android.text.TextUtils.TruncateAt.END).build()
+                canvas.save(); canvas.translate(68f, artistY + artistLayout.height + 12f); albLayout.draw(canvas); canvas.restore()
             }
         }
 
@@ -557,37 +562,41 @@ private fun renderShareCardBitmap(
                 style = Paint.Style.STROKE; strokeWidth = 3f; color = AColor.argb(60, 255, 255, 255)
             })
             val htPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = AColor.WHITE; textSize = 44f; typeface = boldType }
-            val htLayout = StaticLayout.Builder.obtain(track.title, 0, track.title.length, htPaint, CARD_W - 300)
+            val htLayout = StaticLayout.Builder.obtain(track.title, 0, track.title.length, htPaint, CARD_W - 302)
                 .setMaxLines(1).setEllipsize(android.text.TextUtils.TruncateAt.END).build()
             canvas.save(); canvas.translate(234f, 96f); htLayout.draw(canvas); canvas.restore()
-            canvas.drawText(
-                track.artist.take(40),
-                234f,
-                194f,
-                Paint(Paint.ANTI_ALIAS_FLAG).apply { color = AColor.argb(200, 255, 255, 255); textSize = 34f; typeface = medType }
-            )
+            val haPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = AColor.argb(200, 255, 255, 255); textSize = 34f; typeface = medType }
+            val haLayout = StaticLayout.Builder.obtain(track.artist, 0, track.artist.length, haPaint, CARD_W - 302)
+                .setMaxLines(1).setEllipsize(android.text.TextUtils.TruncateAt.END).build()
+            canvas.save(); canvas.translate(234f, 96f + htLayout.height + 8f); haLayout.draw(canvas); canvas.restore()
 
-            // Center lyric block with accent vertical bar
+            // Center lyric block with accent vertical bar (auto-fit font size so multi-line quotes never clip)
             val textW = CARD_W - 186
-            val computedPx = when {
+            val maxLyricH = 740
+            var computedPx = when {
                 lyricSp != null -> lyricSp * 3.0f
                 quoteText.length <= 42 -> 84f
                 quoteText.length <= 95 -> 72f
                 quoteText.length <= 160 -> 60f
                 else -> 50f
-            }.coerceIn(42f, 112f)
-            val lp = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = AColor.WHITE
-                textSize = computedPx
-                typeface = boldType
+            }.coerceIn(38f, 112f)
+            var lyricLayout: StaticLayout
+            while (true) {
+                val lp = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = AColor.WHITE
+                    textSize = computedPx
+                    typeface = boldType
+                }
+                lyricLayout = StaticLayout.Builder.obtain(quoteText, 0, quoteText.length, lp, textW)
+                    .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+                    .setLineSpacing(10f, 1.08f)
+                    .setMaxLines(10)
+                    .setEllipsize(android.text.TextUtils.TruncateAt.END)
+                    .build()
+                if (lyricLayout.height <= maxLyricH || computedPx <= 32f) break
+                computedPx -= 4f
             }
-            val lyricLayout = StaticLayout.Builder.obtain(quoteText, 0, quoteText.length, lp, textW)
-                .setAlignment(Layout.Alignment.ALIGN_NORMAL)
-                .setLineSpacing(10f, 1.08f)
-                .setMaxLines(8)
-                .setEllipsize(android.text.TextUtils.TruncateAt.END)
-                .build()
-            val topY = (CARD_H * 0.50f - lyricLayout.height / 2f).coerceIn(270f, CARD_H - 250f - lyricLayout.height)
+            val topY = (CARD_H * 0.50f - lyricLayout.height / 2f).coerceIn(260f, CARD_H - 220f - lyricLayout.height)
             val barRect = RectF(68f, topY + 6f, 79f, topY + lyricLayout.height - 6f)
             canvas.drawRoundRect(barRect, 6f, 6f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 shader = LinearGradient(0f, barRect.top, 0f, barRect.bottom, accent, withAlpha(accent, 0.35f), Shader.TileMode.CLAMP)
@@ -598,10 +607,13 @@ private fun renderShareCardBitmap(
             canvas.drawLine(68f, 1188f, CARD_W - 68f, 1188f, Paint().apply { strokeWidth = 2f; color = AColor.argb(45, 255, 255, 255) })
             drawBrandBadge(68f, 1218f, AColor.WHITE, AColor.argb(45, 255, 255, 255))
             if (track.album.isNotBlank()) {
-                val ap = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = AColor.argb(180, 255, 255, 255); textSize = 26f; typeface = monoType; textAlign = Paint.Align.RIGHT
+                val albStr = track.album.uppercase()
+                val ap = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = AColor.argb(180, 255, 255, 255); textSize = 26f; typeface = monoType
                 }
-                canvas.drawText(track.album.uppercase().take(28), CARD_W - 68f, 1254f, ap)
+                val albL = StaticLayout.Builder.obtain(albStr, 0, albStr.length, ap, CARD_W - 340)
+                    .setAlignment(Layout.Alignment.ALIGN_OPPOSITE).setMaxLines(1).setEllipsize(android.text.TextUtils.TruncateAt.END).build()
+                canvas.save(); canvas.translate(272f, 1228f); albL.draw(canvas); canvas.restore()
             }
         }
 
@@ -634,14 +646,12 @@ private fun renderShareCardBitmap(
             canvas.save(); canvas.translate(70f, 960f); tl.draw(canvas); canvas.restore()
 
             val sub = listOfNotNull(track.artist.takeIf { it.isNotBlank() }, track.album.takeIf { it.isNotBlank() }).joinToString(" · ")
-            canvas.drawText(
-                sub.take(44),
-                CARD_W / 2f,
-                960f + tl.height + 64f,
-                Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = AColor.argb(210, 255, 255, 255); textSize = 36f; typeface = medType; textAlign = Paint.Align.CENTER
-                }
-            )
+            val subTp = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = AColor.argb(210, 255, 255, 255); textSize = 36f; typeface = medType
+            }
+            val subL = StaticLayout.Builder.obtain(sub, 0, sub.length, subTp, CARD_W - 140)
+                .setAlignment(Layout.Alignment.ALIGN_CENTER).setMaxLines(2).setEllipsize(android.text.TextUtils.TruncateAt.END).build()
+            canvas.save(); canvas.translate(70f, 960f + tl.height + 24f); subL.draw(canvas); canvas.restore()
         }
 
         ShareCardTemplate.MINIMAL -> {
@@ -668,24 +678,20 @@ private fun renderShareCardBitmap(
                 .setAlignment(Layout.Alignment.ALIGN_CENTER).setMaxLines(2).setEllipsize(android.text.TextUtils.TruncateAt.END).build()
             canvas.save(); canvas.translate(90f, 966f); tl.draw(canvas); canvas.restore()
 
-            val sub = track.artist
-            canvas.drawText(
-                sub.take(40),
-                CARD_W / 2f,
-                966f + tl.height + 54f,
-                Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = AColor.rgb(90, 92, 102); textSize = 36f; typeface = medType; textAlign = Paint.Align.CENTER
-                }
-            )
+            val subTp = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = AColor.rgb(90, 92, 102); textSize = 36f; typeface = medType
+            }
+            val subL = StaticLayout.Builder.obtain(track.artist, 0, track.artist.length, subTp, CARD_W - 180)
+                .setAlignment(Layout.Alignment.ALIGN_CENTER).setMaxLines(1).setEllipsize(android.text.TextUtils.TruncateAt.END).build()
+            canvas.save(); canvas.translate(90f, 966f + tl.height + 18f); subL.draw(canvas); canvas.restore()
             if (track.album.isNotBlank()) {
-                canvas.drawText(
-                    track.album.uppercase().take(36),
-                    CARD_W / 2f,
-                    966f + tl.height + 108f,
-                    Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                        color = AColor.rgb(132, 134, 144); textSize = 26f; typeface = monoType; textAlign = Paint.Align.CENTER
-                    }
-                )
+                val albStr = track.album.uppercase()
+                val albTp = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = AColor.rgb(132, 134, 144); textSize = 26f; typeface = monoType
+                }
+                val albL = StaticLayout.Builder.obtain(albStr, 0, albStr.length, albTp, CARD_W - 180)
+                    .setAlignment(Layout.Alignment.ALIGN_CENTER).setMaxLines(1).setEllipsize(android.text.TextUtils.TruncateAt.END).build()
+                canvas.save(); canvas.translate(90f, 966f + tl.height + 18f + subL.height + 10f); albL.draw(canvas); canvas.restore()
             }
         }
     }

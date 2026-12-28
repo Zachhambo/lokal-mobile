@@ -1257,6 +1257,22 @@ impl LibraryDb {
         Ok(())
     }
 
+    pub fn list_music_video_matches(&self) -> Result<Vec<(String, String)>, String> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT track_id, video_id FROM music_video_matches
+                 WHERE TRIM(video_id) != ''
+                 ORDER BY updated_at DESC",
+            )
+            .map_err(|e| format!("prepare list_music_video_matches: {e}"))?;
+        let rows = stmt
+            .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
+            .map_err(|e| format!("query list_music_video_matches: {e}"))?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|e| format!("list_music_video_matches map: {e}"))
+    }
+
     fn query_tracks_sql(&self, sql: &str) -> Result<Vec<Track>, String> {
         let mut stmt = self
             .conn

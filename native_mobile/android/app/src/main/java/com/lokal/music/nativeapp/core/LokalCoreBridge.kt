@@ -435,6 +435,21 @@ class LokalCoreClient {
         )
     }
 
+    fun listCachedMusicVideos(): Map<String, MusicVideoMatch> {
+        val obj = dispatchRaw("list_cached_music_videos", JSONObject()).getOrNull() as? JSONObject
+            ?: return emptyMap()
+        val arr = obj.optJSONArray("items") ?: return emptyMap()
+        val out = LinkedHashMap<String, MusicVideoMatch>(arr.length())
+        for (i in 0 until arr.length()) {
+            val item = arr.optJSONObject(i) ?: continue
+            val trackId = item.optString("track_id").takeIf { it.isNotBlank() } ?: continue
+            val videoId = item.optString("video_id").takeIf { it.isNotBlank() && it != "null" } ?: continue
+            val thumb = item.optString("thumbnail_url").takeIf { it.isNotBlank() && it != "null" }
+            out[trackId] = MusicVideoMatch(videoId = videoId, thumbnailUrl = thumb, cached = true)
+        }
+        return out
+    }
+
     fun fetchLyrics(
         artist: String,
         title: String,

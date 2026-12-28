@@ -4,12 +4,16 @@ import android.content.Context
 import android.net.Uri
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
@@ -18,6 +22,7 @@ import java.net.HttpURLConnection
 import java.net.URI
 import java.security.MessageDigest
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import java.util.zip.ZipInputStream
 
 class MorneyePackageError(message: String) : Exception(message)
@@ -152,6 +157,7 @@ class MorneyePackages(private val context: Context) {
     private val runtimeLock = Mutex()
     private val autoUpdateLock = Mutex()
     private val verifyPromptLock = Mutex()
+    private val rawTrackCache = ConcurrentHashMap<String, JSONObject>()
 
     private val _pendingVerification = MutableStateFlow<PendingMorneyeVerification?>(null)
     val pendingVerification: StateFlow<PendingMorneyeVerification?> = _pendingVerification.asStateFlow()
@@ -814,11 +820,29 @@ class MorneyePackages(private val context: Context) {
             throw MorneyePackageError("${addon.displayName} cannot download tracks")
         }
         var track = JSONObject()
-        if (dlRt.methods.contains("getTrack")) {
+        rawTrackCache["${addon.key}:${hit.id}"]?.let { cached ->
+            track = JSONObject(cached.toString())
+        }
+        if (track.length() == 0 && dlRt.methods.contains("getTrack")) {
             (dlRt.invoke("getTrack", JSONArray().put(hit.id)) as? JSONObject)?.let { track = it }
         }
         if (track.length() == 0) {
-            track.put("id", hit.id).put("name", hit.title).put("artists", hit.artist).put("duration_ms", hit.durationMs ?: 0)
+            track.put("id", hit.id)
+                .put("name", hit.title)
+                .put("artists", hit.artist)
+                .put("album_name", hit.album ?: "")
+                .put("duration_ms", hit.durationMs ?: 0)
+        } else {
+            if (track.optString("name").isBlank()) track.put("name", hit.title)
+            if (track.optString("artists").isBlank()) track.put("artists", hit.artist)
+            if (track.optLong("duration_ms", 0L) <= 0L && (hit.durationMs ?: 0L) > 0L) {
+                track.put("duration_ms", hit.durationMs)
+            }
+        }
+        val providerKey = addon.name.lowercase(Locale.US).removeSuffix("-web")
+        val providerIdField = "${providerKey}_id"
+        if (!track.has(providerIdField) || track.isNull(providerIdField) || track.optString(providerIdField).isBlank()) {
+            track.put(providerIdField, hit.id)
         }
         var trackId = hit.id
         var preparedContext: Any? = null
@@ -826,8 +850,11 @@ class MorneyePackages(private val context: Context) {
             val options = JSONObject()
                 .put("track", track)
                 .put("duration_ms", track.opt("duration_ms") ?: 0)
-            for (idKey in listOf("spotify_id", "deezer_id", "qobuz_id", "tidal_id")) {
-                track.optString(idKey).takeIf { it.isNotBlank() }?.let { options.put(idKey, it) }
+                .put(providerIdField, hit.id)
+            for (idKey in listOf("spotify_id", "deezer_id", "qobuz_id", "tidal_id", "amazon_id", "isrc")) {
+                if (!track.isNull(idKey)) {
+                    track.optString(idKey).takeIf { it.isNotBlank() && it != "null" }?.let { options.put(idKey, it) }
+                }
             }
             var ok = dlRt.invoke(
                 "checkAvailability",
@@ -836,8 +863,18 @@ class MorneyePackages(private val context: Context) {
             ) as? JSONObject
             if ((ok == null || !ok.optBoolean("available")) && dlRt.methods.contains("enrichTrack")) {
                 (dlRt.invoke("enrichTrack", JSONArray().put(track), 20_000) as? JSONObject)?.let { enriched ->
-                    track = enriched
+                    enriched.keys().forEach { k ->
+                        val v = enriched.opt(k)
+                        if (v != null && v !== JSONObject.NULL && v.toString().isNotBlank() && v != 0) {
+                            track.put(k, v)
+                        }
+                    }
                     options.put("track", track)
+                    for (idKey in listOf("spotify_id", "deezer_id", "qobuz_id", "tidal_id", "amazon_id", "isrc")) {
+                        if (!track.isNull(idKey)) {
+                            track.optString(idKey).takeIf { it.isNotBlank() && it != "null" }?.let { options.put(idKey, it) }
+                        }
+                    }
                     ok = dlRt.invoke(
                         "checkAvailability",
                         JSONArray().put(track.optString("isrc")).put(track.optString("name")).put(track.optString("artists")).put(options),
@@ -846,8 +883,13 @@ class MorneyePackages(private val context: Context) {
                 }
             }
             if (ok == null || !ok.optBoolean("available")) {
+                val reason = ok?.optString("reason")?.takeIf { it.isNotBlank() } ?: "The addon cannot provide this track"
+                com.lokal.music.nativeapp.core.LokalDiagnostics.warn(
+                    "Stream",
+                    "Mornye checkAvailability(${addon.displayName}/${hit.id}) unavailable: $reason"
+                )
                 dlRt.close()
-                throw MorneyePackageError(ok?.optString("reason")?.takeIf { it.isNotBlank() } ?: "The addon cannot provide this track")
+                throw MorneyePackageError(reason)
             }
             trackId = ok!!.optString("track_id").ifBlank { ok!!.optString("trackId") }.ifBlank { hit.id }
             preparedContext = ok!!.opt("preparedContext")
@@ -863,7 +905,19 @@ class MorneyePackages(private val context: Context) {
         val dir = File(context.cacheDir, "morneye/work/${addon.key}/${System.currentTimeMillis()}")
         dir.mkdirs()
         val out = File(dir, "audio.bin")
-        val dlOpts = JSONObject().put("resolutionTimeoutMs", 60000)
+        val dlOpts = JSONObject()
+            .put("resolutionTimeoutMs", 60000)
+            .put("track_id", trackId)
+            .put("track_name", track.optString("name").ifBlank { hit.title })
+            .put("artist_name", track.optString("artists").ifBlank { hit.artist })
+            .put("album_name", track.optString("album_name").ifBlank { hit.album.orEmpty() })
+            .put("duration_ms", track.optLong("duration_ms", hit.durationMs ?: 0L))
+            .put("quality", quality)
+        for (idKey in listOf("spotify_id", "deezer_id", "qobuz_id", "tidal_id", "amazon_id", "isrc")) {
+            if (!track.isNull(idKey)) {
+                track.optString(idKey).takeIf { it.isNotBlank() && it != "null" }?.let { dlOpts.put(idKey, it) }
+            }
+        }
         if (preparedContext != null && preparedContext !== JSONObject.NULL) {
             dlOpts.put("preparedContext", preparedContext)
         }
@@ -877,8 +931,8 @@ class MorneyePackages(private val context: Context) {
                 val errMsg = result?.optString("error_message")?.takeIf { it.isNotBlank() }
                     ?: result?.optString("error")?.takeIf { it.isNotBlank() } ?: "The addon download failed"
                 com.lokal.music.nativeapp.core.LokalDiagnostics.warn(
-                    "Morneye",
-                    "fetch(${addon.displayName}/${hit.id}) failed: $errMsg"
+                    "Stream",
+                    "Mornye download(${addon.displayName}/${hit.id}, q=$quality) failed: $errMsg"
                 )
                 throw MorneyePackageError(errMsg)
             }
@@ -905,33 +959,46 @@ class MorneyePackages(private val context: Context) {
         }
     }
 
-    /** Searches every enabled add-on that can browse; one add-on's failure doesn't hide the others' results. */
+    /** Searches every enabled add-on in parallel; one add-on's failure or timeout never hides or blocks the others. */
     suspend fun search(query: String, limit: Int = 20, allowPrompt: Boolean = false): List<MorneyeResult> {
-        val out = ArrayList<MorneyeResult>()
-        for (addon in _addons.value.filter { it.enabled }) {
-            try {
-                out += searchOne(addon, query, limit)
-            } catch (e: Throwable) {
-                val msg = e.message ?: e.javaClass.simpleName
-                if (allowPrompt && isVerificationError(msg) && ensureVerified(addon.key, allowPrompt = true)) {
+        val enabled = _addons.value.filter { it.enabled }
+        if (enabled.isEmpty()) return emptyList()
+        return coroutineScope {
+            enabled.map { addon ->
+                async(Dispatchers.IO) {
                     try {
-                        out += searchOne(addon, query, limit)
-                        continue
-                    } catch (retryErr: Throwable) {
-                        com.lokal.music.nativeapp.core.LokalDiagnostics.warn(
-                            "Stream",
-                            "Mornye search retry(${addon.displayName}) failed: ${retryErr.message ?: retryErr.javaClass.simpleName}"
-                        )
-                        continue
+                        withTimeoutOrNull(12_000L) {
+                            searchOne(addon, query, limit)
+                        } ?: run {
+                            com.lokal.music.nativeapp.core.LokalDiagnostics.warn(
+                                "Stream",
+                                "Mornye search(${addon.displayName}) timed out after 12s"
+                            )
+                            emptyList()
+                        }
+                    } catch (e: Throwable) {
+                        val msg = e.message ?: e.javaClass.simpleName
+                        if (allowPrompt && isVerificationError(msg) && ensureVerified(addon.key, allowPrompt = true)) {
+                            try {
+                                withTimeoutOrNull(12_000L) { searchOne(addon, query, limit) } ?: emptyList()
+                            } catch (retryErr: Throwable) {
+                                com.lokal.music.nativeapp.core.LokalDiagnostics.warn(
+                                    "Stream",
+                                    "Mornye search retry(${addon.displayName}) failed: ${retryErr.message ?: retryErr.javaClass.simpleName}"
+                                )
+                                emptyList()
+                            }
+                        } else {
+                            com.lokal.music.nativeapp.core.LokalDiagnostics.warn(
+                                "Stream",
+                                "Mornye search(${addon.displayName}) failed: $msg"
+                            )
+                            emptyList()
+                        }
                     }
                 }
-                com.lokal.music.nativeapp.core.LokalDiagnostics.warn(
-                    "Stream",
-                    "Mornye search(${addon.displayName}) failed: $msg"
-                )
-            }
+            }.awaitAll().flatten()
         }
-        return out
     }
 
     private suspend fun searchOne(addon: MorneyeAddon, query: String, limit: Int): List<MorneyeResult> {
@@ -967,13 +1034,16 @@ class MorneyePackages(private val context: Context) {
                 ?: JSONArray()
             else -> JSONArray()
         }
+        val isAmazon = addon.name.lowercase(Locale.US).startsWith("amazon")
+        val amazonIndex = HashMap<String, Int>()
         val results = ArrayList<MorneyeResult>()
         for (i in 0 until list.length()) {
             val t = list.optJSONObject(i) ?: continue
             val id = t.opt("id")?.toString()?.takeIf { it.isNotBlank() && it != "null" } ?: continue
             val title = t.optString("name").ifBlank { t.optString("title") }
             if (title.isBlank()) continue
-            if (t.has("item_type") && t.optString("item_type") != "track") continue
+            val itemType = if (t.isNull("item_type")) "" else t.optString("item_type").trim().lowercase(Locale.US)
+            if (itemType.isNotEmpty() && itemType != "track" && itemType != "song") continue
             val artist = when (val a = t.opt("artists") ?: t.opt("artist")) {
                 is String -> a
                 is JSONArray -> (0 until a.length()).joinToString(", ") { idx -> a.opt(idx).let { v -> (v as? JSONObject)?.optString("name") ?: v.toString() } }
@@ -984,11 +1054,11 @@ class MorneyePackages(private val context: Context) {
                 is String -> a
                 is JSONObject -> a.optString("name").ifBlank { a.optString("title") }
                 else -> t.optString("album_name").ifBlank { null }
-            }?.takeIf { it.isNotBlank() }
+            }?.takeIf { it.isNotBlank() && it != "null" }
             val duration = (t.opt("duration_ms") as? Number)?.toLong()
                 ?: (t.opt("duration") as? Number)?.toLong()?.let { if (it < 100_000) it * 1000 else it }
-            val quality = t.optString("quality").takeIf { it.isNotBlank() }
-            val audioModes = t.optJSONArray("audioModes")?.let { arr ->
+            val quality = t.optString("quality").takeIf { it.isNotBlank() && it != "null" }
+            val audioModes = (t.optJSONArray("audioModes") ?: t.optJSONArray("audio_modes"))?.let { arr ->
                 (0 until arr.length()).map { arr.optString(it).uppercase(Locale.US) }
             } ?: emptyList()
             val codecStr = (t.optString("codec").ifBlank { t.optString("audio_codec") }).lowercase(Locale.US)
@@ -1000,6 +1070,18 @@ class MorneyePackages(private val context: Context) {
                 codecStr.contains("ac4") -> "ac4"
                 atmosFlag -> "eac3-joc"
                 else -> null
+            }
+            rawTrackCache["${addon.key}:$id"] = JSONObject(t.toString())
+            if (isAmazon) {
+                val prevIdx = amazonIndex[id]
+                if (prevIdx != null) {
+                    val prev = results[prevIdx]
+                    if (atmosFlag && !prev.atmosAvailable) {
+                        results[prevIdx] = prev.copy(atmosAvailable = true, atmosCodec = atmosCodec)
+                    }
+                    continue
+                }
+                amazonIndex[id] = results.size
             }
             results += MorneyeResult(
                 addon.key, addon.displayName, id, title, artist, album, artwork(t), duration,

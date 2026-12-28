@@ -104,23 +104,26 @@ half4 main(float2 coord) {
         }
     }
 
-    float zoomWeight = smoothstep(0.0, max(u_height * 0.85, 1.0), inside);
-    float2 zoomShift = -centered * clamp(u_magnification, 0.0, 0.18) * zoomWeight;
+    float zoomWeight = 1.0 - 0.12 * smoothstep(0.0, 1.0, length(centered / max(halfSize, float2(1.0))));
+    float2 zoomShift = -centered * clamp(u_magnification, 0.0, 0.22) * zoomWeight;
     float2 refracted = coord + edgeShift + zoomShift;
 
     if (u_dispersion <= 0.0) {
         return sampleAt(refracted);
     }
 
-    float chroma = clamp(u_dispersion, 0.0, 0.25);
-    float denom = max(halfSize.x * halfSize.y, 1.0);
-    float intensity = chroma * ((centered.x * centered.y) / denom);
-    float2 dispersed = edgeShift * intensity;
+    float chroma = clamp(u_dispersion, 0.0, 0.35);
+    float2 normCenter = centered / max(halfSize, float2(1.0));
+    float radial = clamp(length(normCenter), 0.0, 1.0);
+    float diag = abs(normCenter.x * normCenter.y);
+    float intensity = chroma * (0.45 * radial + 0.55 * diag + 0.18);
+    float2 dir = length(edgeShift) > 0.001 ? edgeShift : (normCenter * max(u_amount * 0.22, 1.0));
+    float2 dispersed = dir * intensity;
     float fringe = length(dispersed);
     if (fringe < 0.001) {
         return sampleAt(refracted);
     }
-    dispersed *= min(1.0, 0.6 / fringe);
+    dispersed *= min(1.0, 2.4 / fringe);
 
     half4 centre = sampleAt(refracted);
     half4 red = sampleAt(refracted + dispersed);
@@ -160,13 +163,13 @@ fun Modifier.konnektedRefractiveGlass(
     var posInRoot by remember { mutableStateOf(Offset.Zero) }
 
     val tintAlpha = when {
-        isPerf -> if (isLight) 0.40f else 0.28f
-        useLens && lensShader != null -> if (isLight) 0.13f else 0.09f
-        else -> if (isLight) 0.16f else 0.12f
+        isPerf -> if (isLight) 0.42f else 0.34f
+        useLens && lensShader != null -> if (isLight) 0.24f else 0.20f
+        else -> if (isLight) 0.26f else 0.22f
     }
-    val tintColor = (if (isLight) Color(0xFFFAFAFA) else Color(0xFF121212)).copy(alpha = tintAlpha)
-    val rimStrength = if (isPerf) 0.82f * 0.6f else 0.82f
-    val shadowColor = Color.Black.copy(alpha = if (isLight) 0.10f else 0.30f)
+    val tintColor = (if (isLight) Color(0xFFF6F7FA) else Color(0xFF14161B)).copy(alpha = tintAlpha)
+    val rimStrength = if (isPerf) 0.90f * 0.65f else 0.92f
+    val shadowColor = Color.Black.copy(alpha = if (isLight) 0.14f else 0.38f)
 
     this
         .onGloballyPositioned { coords ->
@@ -190,8 +193,8 @@ fun Modifier.konnektedRefractiveGlass(
                 val relY = posInRoot.y - backdropOriginInRoot.y
                 val shortSide = min(w, h)
                 val cap = shortSide * 0.5f // fraction = 0.5
-                val lensHeightPx = min(min(13.dp.toPx(), cap), shortSide * 0.5f)
-                val lensAmountPx = min(8.dp.toPx(), cap)
+                val lensHeightPx = min(20.dp.toPx(), cap)
+                val lensAmountPx = min(15.dp.toPx(), cap)
                 val radiusPx = shortSide * 0.5f
 
                 // Record the exact live pixels behind this capsule (no blur!)
@@ -207,9 +210,9 @@ fun Modifier.konnektedRefractiveGlass(
                     lensShader.setFloatUniform("u_radius", radiusPx)
                     lensShader.setFloatUniform("u_height", lensHeightPx)
                     lensShader.setFloatUniform("u_amount", lensAmountPx)
-                    lensShader.setFloatUniform("u_depth", 0.18f)
-                    lensShader.setFloatUniform("u_dispersion", 0.10f)
-                    lensShader.setFloatUniform("u_magnification", 0.023f)
+                    lensShader.setFloatUniform("u_depth", 0.28f)
+                    lensShader.setFloatUniform("u_dispersion", 0.22f)
+                    lensShader.setFloatUniform("u_magnification", 0.068f)
                     refractLayer.renderEffect = RenderEffect
                         .createRuntimeShaderEffect(lensShader, "content")
                         .asComposeRenderEffect()
@@ -221,8 +224,15 @@ fun Modifier.konnektedRefractiveGlass(
                 }
             }
 
-            // Ultra-clear glass tint (0.09 dark / 0.13 light)
+            // Optical glass tint + subtle vertical specular sheen so the capsule reads as physical crystal glass
             drawRect(color = tintColor)
+            drawRect(
+                brush = Brush.verticalGradient(
+                    0.0f to Color.White.copy(alpha = if (isLight) 0.28f else 0.11f),
+                    0.42f to Color.White.copy(alpha = 0.02f),
+                    1.0f to Color.Black.copy(alpha = if (isLight) 0.04f else 0.16f)
+                )
+            )
 
             // Foreground icons / artwork / text (never distorted or scaled!)
             drawContent()

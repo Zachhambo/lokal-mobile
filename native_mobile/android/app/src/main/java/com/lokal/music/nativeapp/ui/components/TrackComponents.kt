@@ -126,6 +126,7 @@ fun ResponsiveTrackArtwork(
     val context = LocalContext.current
     val tint = remember(seed, palette.accent) { ambientColorForSeed(seed, palette.accent) }
     val shape = RoundedCornerShape(cornerRadius)
+    var lastLoadedKey by remember { mutableStateOf<String?>(null) }
     val request = remember(artworkUri, context) {
         if (artworkUri.isNullOrBlank()) null
         else {
@@ -135,7 +136,13 @@ fun ResponsiveTrackArtwork(
                 .size(Size(1024, 1024))
                 .memoryCacheKey("$artworkUri@full")
                 .diskCacheKey("$artworkUri@full")
-                .crossfade(false)
+                .apply {
+                    val prev = lastLoadedKey
+                    if (prev != null && prev != "$artworkUri@full") {
+                        placeholderMemoryCacheKey(prev)
+                    }
+                }
+                .crossfade(180)
                 .build()
         }
     }
@@ -163,21 +170,21 @@ fun ResponsiveTrackArtwork(
                 modifier = Modifier.fillMaxSize(0.34f)
             )
         } else {
-            // Key by artworkUri so Coil never stalls on a reused ConstraintsSizeResolver or ghosts a previous cover.
-            key(artworkUri) {
-                AsyncImage(
-                    model = request,
-                    contentDescription = null,
-                    contentScale = contentScale,
-                    onError = { err ->
-                        LokalDiagnostics.warn(
-                            "Artwork",
-                            "Cover load failed: ${err.result.throwable.message ?: err.result.throwable.javaClass.simpleName} uri=${LokalDiagnostics.redactUri(artworkUri)}"
-                        )
-                    },
-                    modifier = Modifier.fillMaxSize()
-                )
-            }
+            AsyncImage(
+                model = request,
+                contentDescription = null,
+                contentScale = contentScale,
+                onSuccess = {
+                    lastLoadedKey = "$artworkUri@full"
+                },
+                onError = { err ->
+                    LokalDiagnostics.warn(
+                        "Artwork",
+                        "Cover load failed: ${err.result.throwable.message ?: err.result.throwable.javaClass.simpleName} uri=${LokalDiagnostics.redactUri(artworkUri)}"
+                    )
+                },
+                modifier = Modifier.fillMaxSize()
+            )
         }
     }
 }

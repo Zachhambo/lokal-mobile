@@ -255,7 +255,29 @@ private fun LokalNativeRoot(controller: PlayerController) {
         settingsOpen = true
     }
 
+    val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
+    var suppressNextTabCrossfade by remember { mutableStateOf(false) }
+    var dockCollapsed by remember { mutableStateOf(false) }
+
+    LaunchedEffect(currentTab) {
+        if (suppressNextTabCrossfade) {
+            kotlinx.coroutines.yield()
+            suppressNextTabCrossfade = false
+        }
+    }
+
     fun selectTab(tab: PrimaryTab) {
+        focusManager.clearFocus(force = true)
+        dockCollapsed = false
+        if (tab == PrimaryTab.SEARCH && currentTab == PrimaryTab.SEARCH && !settingsOpen) {
+            val prev = if (tabHistory.isNotEmpty()) tabHistory.removeAt(tabHistory.lastIndex) else PrimaryTab.HOME
+            detailStack = emptyList()
+            currentTab = prev
+            return
+        }
+        if (settingsOpen && tab != currentTab) {
+            suppressNextTabCrossfade = true
+        }
         if (tab != currentTab) {
             tabHistory.remove(tab)
             tabHistory.add(currentTab)
@@ -306,7 +328,6 @@ private fun LokalNativeRoot(controller: PlayerController) {
     }
 
     // 1:1 Flutter DockScrollHysteresis (24dp threshold, active user drag only, resets on reverse/tab switch)
-    var dockCollapsed by remember { mutableStateOf(false) }
     val density = LocalDensity.current
     val densityScale = density.density
     val collapseThresholdPx = with(density) { 24.dp.toPx() }
@@ -411,7 +432,7 @@ private fun LokalNativeRoot(controller: PlayerController) {
                 // Keep Crossfade mounted as the base layer so Back from Detail/Settings never resets Cover Flow or Library state.
                 Crossfade(
                     targetState = currentTab,
-                    animationSpec = tween(durationMillis = 220, easing = LokalSpringEasing),
+                    animationSpec = tween(durationMillis = if (suppressNextTabCrossfade) 0 else 220, easing = LokalSpringEasing),
                     label = "tabCrossfade",
                     modifier = Modifier.fillMaxSize().statusBarsPadding()
                 ) { tab ->
@@ -463,7 +484,11 @@ private fun LokalNativeRoot(controller: PlayerController) {
                                 onScanLibrary = { requestScanWithPermission() },
                                 onOpenSettings = { openSettings(SettingsCategory.APPEARANCE) },
                                 onAddToPlaylist = { trackForAddToPlaylist = it },
-                                onOpenDetail = { pushDetail(it) }
+                                onOpenDetail = { pushDetail(it) },
+                                onOpenVideo = {
+                                    initialPlayerPanel = "video"
+                                    nowPlayingExpanded = true
+                                }
                             )
 
                             PrimaryTab.SEARCH -> SearchScreen(
@@ -699,6 +724,40 @@ private fun LokalNativeRoot(controller: PlayerController) {
                         pushDetail(DetailDestination.Artist(name = artistName, initialOnline = true))
                     },
                     onAddToPlaylist = { trackForAddToPlaylist = it }
+                )
+            }
+        }
+
+        // Floating online stream resolution toast (Kouzu caching / fallback feedback)
+        AnimatedVisibility(
+            visible = state.onlineLoadingStatus != null,
+            enter = fadeIn(tween(180)) + slideInVertically { -it / 2 },
+            exit = fadeOut(tween(180)) + slideOutVertically { -it / 2 },
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .statusBarsPadding()
+                .padding(top = 10.dp, start = 20.dp, end = 20.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(palette.surfaceElevated.copy(alpha = 0.96f))
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(16.dp),
+                    strokeWidth = 2.dp,
+                    color = palette.accent
+                )
+                Text(
+                    text = state.onlineLoadingStatus.orEmpty(),
+                    fontSize = LokalType.Small,
+                    fontWeight = FontWeight.Medium,
+                    color = palette.textPrimary,
+                    maxLines = 1,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
                 )
             }
         }

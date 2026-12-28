@@ -1,11 +1,14 @@
 package com.lokal.music.nativeapp.audio
 
 import android.app.Activity
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.database.ContentObserver
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
@@ -18,12 +21,17 @@ import android.os.Build
 import android.os.SystemClock
 import android.provider.Settings
 import android.view.KeyEvent
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
+import androidx.media3.common.Tracks
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.lokal.music.nativeapp.cast.CastManager
@@ -124,6 +132,8 @@ data class LokalUiState(
     val lyricsProviderOverride: String = "auto",
     val matchedMusicVideoId: String? = null,
     val musicVideoLoading: Boolean = false,
+    val cachedMusicVideos: Map<String, MusicVideoMatch> = emptyMap(),
+    val onlineLoadingStatus: String? = null,
 
     // Theme, Layout & Now Playing Appearance (1:1 AI Studio Design System)
     val themeId: LokalThemeId = LokalThemeId.DARK,
@@ -272,6 +282,7 @@ class PlayerController(
     private var lyricsLoadJob: Job? = null
     private var motionBatchJob: Job? = null
     private var videoBatchJob: Job? = null
+    private var onlinePlayJob: Job? = null
     private var lastIcyRaw: String? = null
     private var hostActivityRef: WeakReference<Activity>? = null
     private val spotifyMintMutex = Mutex()
@@ -615,6 +626,7 @@ class PlayerController(
             val playlists = core.listPlaylists()
             val recap = core.recapStats()
             val recapSummary = core.recapSummary()
+            val cachedVideos = runCatching { core.listCachedMusicVideos() }.getOrDefault(emptyMap())
             val sysVol = readSystemVolumeFraction()
 
             _state.update {
@@ -702,7 +714,8 @@ class PlayerController(
                     smartMixes = mixes,
                     playlists = playlists,
                     recap = recap,
-                    recapSummary = recapSummary
+                    recapSummary = recapSummary,
+                    cachedMusicVideos = cachedVideos
                 )
             }
             restoreLastPlayedSnapshot(tracks)
@@ -843,6 +856,73 @@ class PlayerController(
                     _state.update { it.copy(isPlaying = false) }
                 }
             }
+
+            override fun onTracksChanged(tracks: Tracks) {
+                val cur = _state.value.currentTrack ?: return
+                if (cur.id.startsWith("radio:")) return
+                if (!cur.isRemoteStream && !cur.codec.equals("audio", ignoreCase = true) && cur.sampleRateHz != null && cur.sampleRateHz > 0) return
+                var selectedFormat: androidx.media3.common.Format? = null
+                for (group in tracks.groups) {
+                    if (group.type == C.TRACK_TYPE_AUDIO && group.isSelected) {
+                        for (i in 0 until group.length) {
+                            if (group.isTrackSelected(i)) {
+                                selectedFormat = group.getTrackFormat(i)
+                                break
+                            }
+                        }
+                        if (selectedFormat != null) break
+                    }
+                }
+                val fmt = selectedFormat ?: return
+                val mime = fmt.sampleMimeType.orEmpty().lowercase()
+                val codecs = fmt.codecs.orEmpty().lowercase()
+                val resolvedCodec = when {
+                    mime.contains("eac3-joc") || codecs.contains("ec+3") -> "E-AC-3 JOC"
+                    mime.contains("flac") -> "FLAC"
+                    mime.contains("alac") -> "ALAC"
+                    mime.contains("opus") || codecs.contains("opus") -> "OPUS"
+                    mime.contains("vorbis") -> "VORBIS"
+                    mime.contains("mp4a") || mime.contains("aac") || codecs.contains("mp4a") -> "AAC"
+                    mime.contains("mpeg") || mime.contains("mp3") -> "MP3"
+                    mime.contains("raw") || mime.contains("pcm") -> "PCM"
+                    mime.startsWith("audio/") -> mime.removePrefix("audio/").uppercase()
+                    else -> cur.codec
+                }
+                val sampleRate = fmt.sampleRate.takeIf { it > 0 } ?: cur.sampleRateHz
+                val bitDepth = when (fmt.pcmEncoding) {
+                    C.ENCODING_PCM_8BIT -> 8
+                    C.ENCODING_PCM_16BIT -> 16
+                    C.ENCODING_PCM_24BIT, C.ENCODING_PCM_24BIT_BIG_ENDIAN -> 24
+                    C.ENCODING_PCM_32BIT, C.ENCODING_PCM_32BIT_BIG_ENDIAN, C.ENCODING_PCM_FLOAT -> 32
+                    else -> cur.bitDepth
+                }
+                val bitrateKbps = fmt.bitrate.takeIf { it > 0 }?.div(1000) ?: cur.bitrateKbps
+                val isLossless = resolvedCodec in setOf("FLAC", "ALAC", "WAV", "PCM")
+                val tier = when {
+                    resolvedCodec == "E-AC-3 JOC" -> "Atmos"
+                    isLossless && ((sampleRate ?: 0) >= 88_200 || (bitDepth ?: 0) >= 24) -> "Hi-Res"
+                    isLossless -> "Lossless"
+                    (bitrateKbps ?: 0) >= 256 || (resolvedCodec == "OPUS" && (bitrateKbps ?: 0) >= 128) -> "High"
+                    cur.isRemoteStream -> "Standard"
+                    else -> cur.qualityTier
+                }
+                val updated = cur.copy(
+                    codec = resolvedCodec,
+                    sampleRateHz = sampleRate,
+                    bitDepth = bitDepth,
+                    bitrateKbps = bitrateKbps,
+                    qualityTier = tier
+                )
+                if (updated != cur) {
+                    _state.update { s ->
+                        s.copy(
+                            currentTrack = updated,
+                            queue = s.queue.map { if (it.id == cur.id) updated else it }
+                        )
+                    }
+                    updateSignalPath(updated)
+                }
+            }
         })
     }
 
@@ -965,11 +1045,53 @@ class PlayerController(
         }
     }
 
+    private fun ensureScanNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+            if (nm.getNotificationChannel(SCAN_NOTIF_CHANNEL_ID) == null) {
+                val ch = NotificationChannel(
+                    SCAN_NOTIF_CHANNEL_ID,
+                    "Library Scans",
+                    NotificationManager.IMPORTANCE_LOW
+                ).apply {
+                    description = "Progress for lyrics, canvas/moving cover, and music video scans"
+                    setShowBadge(false)
+                }
+                nm.createNotificationChannel(ch)
+            }
+        }
+    }
+
+    private fun postScanNotification(notifId: Int, title: String, text: String, done: Int, total: Int, ongoing: Boolean) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (ContextCompat.checkSelfPermission(context, android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                return
+            }
+        }
+        ensureScanNotificationChannel()
+        val builder = NotificationCompat.Builder(context, SCAN_NOTIF_CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.stat_sys_download_done.takeIf { !ongoing } ?: android.R.drawable.stat_sys_download)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setOnlyAlertOnce(true)
+            .setOngoing(ongoing)
+            .setAutoCancel(!ongoing)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+        if (ongoing && total > 0) {
+            builder.setProgress(total, done.coerceIn(0, total), false)
+        } else {
+            builder.setProgress(0, 0, false)
+        }
+        runCatching { NotificationManagerCompat.from(context).notify(notifId, builder.build()) }
+    }
+
     fun startOrCancelLyricsBatchScan() {
         if (_state.value.lyricsBatchScan.running) {
             lyricsBatchJob?.cancel()
             lyricsBatchJob = null
-            _state.update { it.copy(lyricsBatchScan = it.lyricsBatchScan.copy(running = false, status = "Stopped (${it.lyricsBatchScan.found} found)")) }
+            val st = _state.value.lyricsBatchScan
+            _state.update { it.copy(lyricsBatchScan = st.copy(running = false, status = "Stopped (${st.found} found)")) }
+            postScanNotification(NOTIF_ID_SCAN_LYRICS, "Lyrics Scan Stopped", "${st.done} / ${st.total} · ${st.found} found", st.done, st.total, false)
             return
         }
         val list = _state.value.tracks.filter { !it.id.startsWith("radio:") }
@@ -979,6 +1101,7 @@ class PlayerController(
         }
         lyricsBatchJob?.cancel()
         _state.update { it.copy(lyricsBatchScan = MediaBatchScanState(running = true, done = 0, total = list.size, found = 0, status = "Scanning lyrics…")) }
+        postScanNotification(NOTIF_ID_SCAN_LYRICS, "Scanning Lyrics", "0 / ${list.size} songs", 0, list.size, true)
         lyricsBatchJob = scope.launch(Dispatchers.IO) {
             val sem = Semaphore(3)
             val doneCount = java.util.concurrent.atomic.AtomicInteger(0)
@@ -1011,6 +1134,7 @@ class PlayerController(
                                     _state.update {
                                         it.copy(lyricsBatchScan = MediaBatchScanState(running = true, done = d, total = list.size, found = f, status = "$d / ${list.size} · $f found"))
                                     }
+                                    postScanNotification(NOTIF_ID_SCAN_LYRICS, "Scanning Lyrics", "$d / ${list.size} · $f found", d, list.size, true)
                                 }
                             }
                         }
@@ -1020,12 +1144,14 @@ class PlayerController(
                 _state.update {
                     it.copy(lyricsBatchScan = MediaBatchScanState(running = false, done = list.size, total = list.size, found = f, status = "Done · $f / ${list.size} lyrics cached"))
                 }
+                postScanNotification(NOTIF_ID_SCAN_LYRICS, "Lyrics Scan Complete", "$f / ${list.size} lyrics cached", list.size, list.size, false)
             } catch (_: CancellationException) {
                 val d = doneCount.get()
                 val f = foundCount.get()
                 _state.update {
                     it.copy(lyricsBatchScan = MediaBatchScanState(running = false, done = d, total = list.size, found = f, status = "Stopped at $d / ${list.size} ($f found)"))
                 }
+                postScanNotification(NOTIF_ID_SCAN_LYRICS, "Lyrics Scan Stopped", "$d / ${list.size} · $f found", d, list.size, false)
             }
         }
     }
@@ -1034,7 +1160,9 @@ class PlayerController(
         if (_state.value.motionBatchScan.running) {
             motionBatchJob?.cancel()
             motionBatchJob = null
-            _state.update { it.copy(motionBatchScan = it.motionBatchScan.copy(running = false, status = "Stopped (${it.motionBatchScan.found} found)")) }
+            val st = _state.value.motionBatchScan
+            _state.update { it.copy(motionBatchScan = st.copy(running = false, status = "Stopped (${st.found} found)")) }
+            postScanNotification(NOTIF_ID_SCAN_MOTION, "Canvas Scan Stopped", "${st.done} / ${st.total} · ${st.found} found", st.done, st.total, false)
             return
         }
         val list = _state.value.tracks.filter { !it.id.startsWith("radio:") }
@@ -1045,6 +1173,7 @@ class PlayerController(
         val offlineDir = File(context.filesDir, "motion_art_offline").apply { mkdirs() }.absolutePath
         motionBatchJob?.cancel()
         _state.update { it.copy(motionBatchScan = MediaBatchScanState(running = true, done = 0, total = list.size, found = 0, status = "Preparing Spotify & motion sources…")) }
+        postScanNotification(NOTIF_ID_SCAN_MOTION, "Scanning Canvases & Moving Covers", "0 / ${list.size} songs", 0, list.size, true)
         motionBatchJob = scope.launch(Dispatchers.IO) {
             val st = _state.value
             if (st.spotifyConnected && "spotify" in st.motionCoverSources && !hasFreshSpotifyWebTokens()) {
@@ -1077,6 +1206,7 @@ class PlayerController(
                                     _state.update {
                                         it.copy(motionBatchScan = MediaBatchScanState(running = true, done = d, total = list.size, found = f, status = "$d / ${list.size} · $f found"))
                                     }
+                                    postScanNotification(NOTIF_ID_SCAN_MOTION, "Scanning Canvases & Moving Covers", "$d / ${list.size} · $f found", d, list.size, true)
                                 }
                             }
                         }
@@ -1086,12 +1216,14 @@ class PlayerController(
                 _state.update {
                     it.copy(motionBatchScan = MediaBatchScanState(running = false, done = list.size, total = list.size, found = f, status = "Done · $f / ${list.size} canvases/covers cached"))
                 }
+                postScanNotification(NOTIF_ID_SCAN_MOTION, "Canvas Scan Complete", "$f / ${list.size} canvases/covers cached", list.size, list.size, false)
             } catch (_: CancellationException) {
                 val d = doneCount.get()
                 val f = foundCount.get()
                 _state.update {
                     it.copy(motionBatchScan = MediaBatchScanState(running = false, done = d, total = list.size, found = f, status = "Stopped at $d / ${list.size} ($f found)"))
                 }
+                postScanNotification(NOTIF_ID_SCAN_MOTION, "Canvas Scan Stopped", "$d / ${list.size} · $f found", d, list.size, false)
             }
         }
     }
@@ -1100,7 +1232,9 @@ class PlayerController(
         if (_state.value.videoBatchScan.running) {
             videoBatchJob?.cancel()
             videoBatchJob = null
-            _state.update { it.copy(videoBatchScan = it.videoBatchScan.copy(running = false, status = "Stopped (${it.videoBatchScan.found} found)")) }
+            val st = _state.value.videoBatchScan
+            _state.update { it.copy(videoBatchScan = st.copy(running = false, status = "Stopped (${st.found} found)")) }
+            postScanNotification(NOTIF_ID_SCAN_VIDEOS, "Music Video Scan Stopped", "${st.done} / ${st.total} · ${st.found} found", st.done, st.total, false)
             return
         }
         val list = _state.value.tracks.filter { !it.id.startsWith("radio:") }
@@ -1110,6 +1244,7 @@ class PlayerController(
         }
         videoBatchJob?.cancel()
         _state.update { it.copy(videoBatchScan = MediaBatchScanState(running = true, done = 0, total = list.size, found = 0, status = "Scanning music videos…")) }
+        postScanNotification(NOTIF_ID_SCAN_VIDEOS, "Scanning Music Videos", "0 / ${list.size} songs", 0, list.size, true)
         videoBatchJob = scope.launch(Dispatchers.IO) {
             val sem = Semaphore(3)
             val doneCount = java.util.concurrent.atomic.AtomicInteger(0)
@@ -1129,8 +1264,11 @@ class PlayerController(
                                         force = false
                                     )
                                 }.getOrNull()
-                                if (!m?.videoId.isNullOrBlank()) {
+                                if (m != null && !m.videoId.isNullOrBlank()) {
                                     foundCount.incrementAndGet()
+                                    _state.update { cur ->
+                                        cur.copy(cachedMusicVideos = cur.cachedMusicVideos + (tr.id to m))
+                                    }
                                 }
                                 val d = doneCount.incrementAndGet()
                                 val f = foundCount.get()
@@ -1138,6 +1276,7 @@ class PlayerController(
                                     _state.update {
                                         it.copy(videoBatchScan = MediaBatchScanState(running = true, done = d, total = list.size, found = f, status = "$d / ${list.size} · $f found"))
                                     }
+                                    postScanNotification(NOTIF_ID_SCAN_VIDEOS, "Scanning Music Videos", "$d / ${list.size} · $f found", d, list.size, true)
                                 }
                             }
                         }
@@ -1147,12 +1286,14 @@ class PlayerController(
                 _state.update {
                     it.copy(videoBatchScan = MediaBatchScanState(running = false, done = list.size, total = list.size, found = f, status = "Done · $f / ${list.size} music videos cached"))
                 }
+                postScanNotification(NOTIF_ID_SCAN_VIDEOS, "Music Video Scan Complete", "$f / ${list.size} music videos cached", list.size, list.size, false)
             } catch (_: CancellationException) {
                 val d = doneCount.get()
                 val f = foundCount.get()
                 _state.update {
                     it.copy(videoBatchScan = MediaBatchScanState(running = false, done = d, total = list.size, found = f, status = "Stopped at $d / ${list.size} ($f found)"))
                 }
+                postScanNotification(NOTIF_ID_SCAN_VIDEOS, "Music Video Scan Stopped", "$d / ${list.size} · $f found", d, list.size, false)
             }
         }
     }
@@ -2472,7 +2613,8 @@ class PlayerController(
                 _state.update {
                     it.copy(
                         matchedMusicVideoId = match.videoId,
-                        musicVideoLoading = false
+                        musicVideoLoading = false,
+                        cachedMusicVideos = if (!match.videoId.isNullOrBlank()) it.cachedMusicVideos + (expectedId to match) else it.cachedMusicVideos
                     )
                 }
             }
@@ -3682,13 +3824,11 @@ class PlayerController(
             hasResolvedTrack -> cur.artist
             else -> stationName
         }
-        val sameTrack = newTitle.equals(cur.title, ignoreCase = true) &&
-            newArtist.equals(cur.artist, ignoreCase = true)
+        // Never wipe or ping-pong a valid artworkUri back to stationIcon when a track poll omits artwork.
         val newArt = when {
-            incomingArt != null -> incomingArt
-            sameTrack && !cur.artworkUri.isNullOrBlank() -> cur.artworkUri
-            !cur.artworkUri.isNullOrBlank() && cur.artworkUri != stationIcon && !sameTrack -> stationIcon ?: cur.artworkUri
-            else -> cur.artworkUri ?: stationIcon
+            incomingArt != null && incomingArt != cur.artworkUri -> incomingArt
+            !cur.artworkUri.isNullOrBlank() -> cur.artworkUri
+            else -> stationIcon
         }
         if (cur.title == newTitle && cur.artist == newArtist && cur.artworkUri == newArt) return
         val updated = cur.copy(
@@ -4225,7 +4365,7 @@ class PlayerController(
         }
         val offlineDir = File(context.filesDir, "motion_art_offline").apply { mkdirs() }.absolutePath
         motionCoverJob = scope.launch(Dispatchers.IO) {
-            // Always check SQLite persistent cache & local clips FIRST (<1ms) — NEVER block on Spotify WebView minting!
+            // Always check SQLite persistent cache & local clips FIRST (<1ms) and emit immediately!
             var res = runCatching {
                 core.motionCoverResolve(
                     title = track.title,
@@ -4234,20 +4374,31 @@ class PlayerController(
                     offlineDir = offlineDir
                 )
             }.getOrNull()
+            if (res != null) {
+                motionCoverMemoryCache[songKey] = CachedMotionEntry(res)
+                withContext(Dispatchers.Main) {
+                    if (_state.value.currentTrack?.id == track.id && !isMotionDisabledFor(track)) {
+                        _state.update { it.copy(activeMotionCover = res) }
+                    }
+                }
+            }
             val wantsSpotify = st.spotifyConnected && "spotify" in st.motionCoverSources
             val needsSpotifyUpgrade = res == null || (prefersSpotify && !res.isSpotifyCanvas)
             if (needsSpotifyUpgrade && wantsSpotify && !hasFreshSpotifyWebTokens()) {
                 val minted = ensureSpotifyWebTokens(forceRefresh = false)
                 if (minted) {
                     motionCoverMemoryCache.clear()
-                    res = runCatching {
+                    val upgraded = runCatching {
                         core.motionCoverResolve(
                             title = track.title,
                             artist = track.artist,
                             album = track.album,
                             offlineDir = offlineDir
                         )
-                    }.getOrNull() ?: res
+                    }.getOrNull()
+                    if (upgraded != null) {
+                        res = upgraded
+                    }
                 }
             }
             val shouldCacheInRam = res != null || !wantsSpotify || hasFreshSpotifyWebTokens()
@@ -4339,7 +4490,15 @@ class PlayerController(
         withContext(Dispatchers.IO) { core.onlineSearchAll(query, limit, source) }
 
     fun playOnlineTrack(track: OnlineTrack, onError: (String) -> Unit = {}) {
-        scope.launch(Dispatchers.IO) {
+        onlinePlayJob?.cancel()
+        val initialStatus = if (track.sourceId == "kouzu") {
+            "Loading “${track.title}” from Kouzu (caching if uncached)…"
+        } else {
+            "Loading “${track.title}” from ${track.sourceName}…"
+        }
+        _state.update { it.copy(onlineLoadingStatus = initialStatus) }
+        onlinePlayJob = scope.launch(Dispatchers.IO) {
+            try {
             var finalUrl = track.streamUrl
             var finalHeaders = track.headers
             var finalCodec = track.codec.ifBlank { "audio" }
@@ -4360,6 +4519,7 @@ class PlayerController(
 
             suspend fun tryFallback(primaryError: String): Boolean {
                 LokalDiagnostics.warn("Online", "Primary source ${track.sourceId}/${track.id} failed ($primaryError); trying fallback sources")
+                _state.update { it.copy(onlineLoadingStatus = "“${track.title}” unavailable on ${track.sourceName} — trying fallback…") }
                 val query = "${track.artist} ${track.title}".trim()
                 if (query.isNotBlank()) {
                     val altCandidates = runCatching { core.onlineSearchAll(query, limit = 8).tracks }
@@ -4530,6 +4690,12 @@ class PlayerController(
             )
             withContext(Dispatchers.Main) {
                 playQueue(listOf(playable), startIndex = 0, source = track.sourceName, keepShuffleOrder = true)
+            }
+            } finally {
+                _state.update { cur ->
+                    if (cur.onlineLoadingStatus == null) cur
+                    else cur.copy(onlineLoadingStatus = null)
+                }
             }
         }
     }
@@ -4918,6 +5084,13 @@ class PlayerController(
         equalizer?.release()
         mediaController?.release()
         scope.cancel()
+    }
+
+    private companion object {
+        const val SCAN_NOTIF_CHANNEL_ID = "lokal_batch_scans"
+        const val NOTIF_ID_SCAN_LYRICS = 4101
+        const val NOTIF_ID_SCAN_MOTION = 4102
+        const val NOTIF_ID_SCAN_VIDEOS = 4103
     }
 }
 

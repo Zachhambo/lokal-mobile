@@ -72,6 +72,8 @@ fun SearchScreen(
     var onlineLoading by remember { mutableStateOf(false) }
     var onlineStatus by remember { mutableStateOf<String?>(null) }
     var downloadingKey by remember { mutableStateOf<String?>(null) }
+    var selectedOnlineProvider by remember { mutableStateOf<String?>(null) }
+    var collapsedProviders by remember { mutableStateOf<Set<String>>(emptySet()) }
 
     val q = state.searchQuery.trim().lowercase()
     val rawQuery = state.searchQuery.trim()
@@ -208,8 +210,21 @@ fun SearchScreen(
             }
         }
 
-        // Online Sources + Morneye Add-on Results
+        // Online Sources + Mornye Add-on Results (grouped by provider with filter chips & collapse toggles)
         if (scope == SearchScopeTab.ONLINE || (scope == SearchScopeTab.ALL && rawQuery.length >= 2)) {
+            val groupedOnline = LinkedHashMap<String, Pair<MutableList<OnlineTrack>, MutableList<MorneyeResult>>>()
+            onlineTracks.forEach { t ->
+                val label = t.sourceName.ifBlank { t.sourceId.uppercase() }
+                groupedOnline.getOrPut(label) { mutableListOf<OnlineTrack>() to mutableListOf<MorneyeResult>() }.first.add(t)
+            }
+            onlineResults.forEach { r ->
+                val label = r.addonName.ifBlank { r.addonKey }
+                groupedOnline.getOrPut(label) { mutableListOf<OnlineTrack>() to mutableListOf<MorneyeResult>() }.second.add(r)
+            }
+            val providerNames = groupedOnline.keys.toList()
+            val effectiveFilter = selectedOnlineProvider?.takeIf { it in groupedOnline }
+            val visibleProviders = if (effectiveFilter != null) listOf(effectiveFilter) else providerNames
+
             item {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -231,6 +246,49 @@ fun SearchScreen(
                         }
                         TextButton(onClick = onOpenSources) { Text("Sources", fontSize = LokalType.Caption) }
                         TextButton(onClick = onOpenAddons) { Text("Add-ons", fontSize = LokalType.Caption) }
+                    }
+                }
+            }
+            if (providerNames.size > 1) {
+                item {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        val allSelected = effectiveFilter == null
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(if (allSelected) palette.accent else palette.surfaceCard)
+                                .clickable { selectedOnlineProvider = null }
+                                .padding(horizontal = 12.dp, vertical = 6.dp)
+                        ) {
+                            Text(
+                                "All Providers",
+                                fontSize = LokalType.Caption,
+                                fontWeight = FontWeight.Medium,
+                                color = if (allSelected) palette.onAccent else palette.textSecondary
+                            )
+                        }
+                        providerNames.forEach { pName ->
+                            val count = groupedOnline[pName]?.let { it.first.size + it.second.size } ?: 0
+                            val active = effectiveFilter == pName
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .background(if (active) palette.accent else palette.surfaceCard)
+                                    .clickable { selectedOnlineProvider = if (active) null else pName }
+                                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                            ) {
+                                Text(
+                                    "$pName ($count)",
+                                    fontSize = LokalType.Caption,
+                                    fontWeight = FontWeight.Medium,
+                                    color = if (active) palette.onAccent else palette.textSecondary,
+                                    maxLines = 1
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -263,126 +321,176 @@ fun SearchScreen(
                     )
                 }
             } else {
-                items(onlineTracks, key = { "online_${it.sourceId}_${it.id}" }) { t ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .lokalSurface(cornerRadius = LokalRadius.Lg)
-                            .clickable {
-                                controller.playOnlineTrack(t) { err ->
-                                    onlineStatus = err
-                                    Toast.makeText(context, err, Toast.LENGTH_LONG).show()
-                                }
-                            }
-                            .padding(10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        TrackArtwork(
-                            artworkUri = t.artworkUrl,
-                            size = 48.dp,
-                            cornerRadius = LokalRadius.Sm,
-                            seed = "${t.artist}:${t.title}"
-                        )
-                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(t.title, style = MaterialTheme.typography.titleMedium, color = palette.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(
-                                t.album.takeIf { it.isNotBlank() }?.let { "${t.artist} · $it" } ?: t.artist,
-                                fontSize = LokalType.Small,
-                                color = palette.textSecondary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text(t.sourceName.uppercase(), fontFamily = DMMonoFontFamily, fontSize = LokalType.Micro, color = palette.accent, maxLines = 1)
-                                val qBadge = t.quality.ifBlank { t.codec }.uppercase()
-                                if (qBadge.isNotBlank()) {
-                                    Text(qBadge, fontFamily = DMMonoFontFamily, fontSize = LokalType.Micro, color = palette.textSecondary, maxLines = 1)
-                                }
-                            }
-                        }
-                        Icon(Icons.Default.PlayArrow, "Stream", tint = palette.accent)
-                    }
-                }
-                items(onlineResults, key = { "morneye_${it.addonKey}_${it.id}" }) { r ->
-                    val rowKey = "${r.addonKey}:${r.id}"
-                    val isBusy = downloadingKey == rowKey
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .lokalSurface(cornerRadius = LokalRadius.Lg)
-                            .clickable(enabled = downloadingKey == null) {
-                                coroutineScope.launch {
-                                    downloadingKey = rowKey
-                                    onlineStatus = "Preparing ${r.title}…"
-                                    try {
-                                        val file = morneye.fetch(r, preferAtmos = state.preferDolbyAtmos) { done, total ->
-                                            onlineStatus = if (total > 0) {
-                                                "Downloading ${r.title}: ${done * 100 / total}%"
-                                            } else {
-                                                "Downloading ${r.title}: ${done / 1024} KB"
-                                            }
-                                        }
-                                        val atmosVerified = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                                            com.lokal.music.nativeapp.audio.LokalAtmos.isAtmosFile(file.path)
-                                        }
-                                        controller.playQueue(
-                                            listOf(
-                                                Track(
-                                                    id = "morneye:${r.addonKey}:${r.id}",
-                                                    title = r.title,
-                                                    artist = r.artist,
-                                                    album = r.album ?: "",
-                                                    durationMs = r.durationMs ?: 0L,
-                                                    uri = Uri.fromFile(file).toString(),
-                                                    artworkUri = r.artworkUrl,
-                                                    isRemoteStream = false,
-                                                    hasAtmos = atmosVerified
-                                                )
-                                            ),
-                                            source = r.addonName
-                                        )
-                                        onlineStatus = null
-                                    } catch (e: Throwable) {
-                                        val err = e.message ?: "Could not play this track"
-                                        onlineStatus = err
-                                        Toast.makeText(context, err, Toast.LENGTH_LONG).show()
-                                    } finally {
-                                        downloadingKey = null
+                visibleProviders.forEach { providerLabel ->
+                    val pair = groupedOnline[providerLabel] ?: return@forEach
+                    val pTracks = pair.first
+                    val pResults = pair.second
+                    val pTotal = pTracks.size + pResults.size
+                    val isCollapsed = providerLabel in collapsedProviders && effectiveFilter == null
+
+                    item(key = "prov_hdr_$providerLabel") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(LokalRadius.Md))
+                                .clickable {
+                                    collapsedProviders = if (providerLabel in collapsedProviders) {
+                                        collapsedProviders - providerLabel
+                                    } else {
+                                        collapsedProviders + providerLabel
                                     }
                                 }
+                                .padding(horizontal = 4.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    providerLabel.uppercase(),
+                                    fontFamily = DMMonoFontFamily,
+                                    fontSize = LokalType.Caption,
+                                    fontWeight = FontWeight.Bold,
+                                    color = palette.accent
+                                )
+                                Text(
+                                    "$pTotal",
+                                    fontFamily = DMMonoFontFamily,
+                                    fontSize = LokalType.Micro,
+                                    color = palette.textSecondary
+                                )
                             }
-                            .padding(10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        TrackArtwork(
-                            artworkUri = r.artworkUrl,
-                            size = 48.dp,
-                            cornerRadius = LokalRadius.Sm,
-                            seed = "${r.artist}:${r.title}"
-                        )
-                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(r.title, style = MaterialTheme.typography.titleMedium, color = palette.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(
-                                r.album?.takeIf { it.isNotBlank() }?.let { "${r.artist} · $it" } ?: r.artist,
-                                fontSize = LokalType.Small,
-                                color = palette.textSecondary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                listOfNotNull(r.addonName.uppercase(), r.quality?.uppercase()).joinToString(" · "),
-                                fontFamily = DMMonoFontFamily,
-                                fontSize = LokalType.Micro,
-                                color = palette.accent,
-                                maxLines = 1
+                            Icon(
+                                imageVector = if (isCollapsed) Icons.Default.ExpandMore else Icons.Default.ExpandLess,
+                                contentDescription = if (isCollapsed) "Expand $providerLabel" else "Collapse $providerLabel",
+                                tint = palette.textMuted,
+                                modifier = Modifier.size(18.dp)
                             )
                         }
-                        if (isBusy) {
-                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = palette.accent)
-                        } else {
-                            Icon(Icons.Default.PlayArrow, "Download & Play", tint = palette.accent)
+                    }
+
+                    if (!isCollapsed) {
+                        items(pTracks, key = { "online_${it.sourceId}_${it.id}" }) { t ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .lokalSurface(cornerRadius = LokalRadius.Lg)
+                                    .clickable {
+                                        controller.playOnlineTrack(t) { err ->
+                                            onlineStatus = err
+                                            Toast.makeText(context, err, Toast.LENGTH_LONG).show()
+                                        }
+                                    }
+                                    .padding(10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                TrackArtwork(
+                                    artworkUri = t.artworkUrl,
+                                    size = 48.dp,
+                                    cornerRadius = LokalRadius.Sm,
+                                    seed = "${t.artist}:${t.title}"
+                                )
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(t.title, style = MaterialTheme.typography.titleMedium, color = palette.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(
+                                        t.album.takeIf { it.isNotBlank() }?.let { "${t.artist} · $it" } ?: t.artist,
+                                        fontSize = LokalType.Small,
+                                        color = palette.textSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    val qBadge = t.quality.ifBlank { t.codec }.uppercase()
+                                    if (qBadge.isNotBlank()) {
+                                        Text(qBadge, fontFamily = DMMonoFontFamily, fontSize = LokalType.Micro, color = palette.textSecondary, maxLines = 1)
+                                    }
+                                }
+                                Icon(Icons.Default.PlayArrow, "Stream", tint = palette.accent)
+                            }
+                        }
+                        items(pResults, key = { "morneye_${it.addonKey}_${it.id}" }) { r ->
+                            val rowKey = "${r.addonKey}:${r.id}"
+                            val isBusy = downloadingKey == rowKey
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .lokalSurface(cornerRadius = LokalRadius.Lg)
+                                    .clickable(enabled = downloadingKey == null) {
+                                        coroutineScope.launch {
+                                            downloadingKey = rowKey
+                                            onlineStatus = "Preparing ${r.title}…"
+                                            try {
+                                                val file = morneye.fetch(r, preferAtmos = state.preferDolbyAtmos) { done, total ->
+                                                    onlineStatus = if (total > 0) {
+                                                        "Downloading ${r.title}: ${done * 100 / total}%"
+                                                    } else {
+                                                        "Downloading ${r.title}: ${done / 1024} KB"
+                                                    }
+                                                }
+                                                val atmosVerified = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                                    com.lokal.music.nativeapp.audio.LokalAtmos.isAtmosFile(file.path)
+                                                }
+                                                controller.playQueue(
+                                                    listOf(
+                                                        Track(
+                                                            id = "morneye:${r.addonKey}:${r.id}",
+                                                            title = r.title,
+                                                            artist = r.artist,
+                                                            album = r.album ?: "",
+                                                            durationMs = r.durationMs ?: 0L,
+                                                            uri = Uri.fromFile(file).toString(),
+                                                            artworkUri = r.artworkUrl,
+                                                            isRemoteStream = false,
+                                                            hasAtmos = atmosVerified
+                                                        )
+                                                    ),
+                                                    source = r.addonName
+                                                )
+                                                onlineStatus = null
+                                            } catch (e: Throwable) {
+                                                val err = e.message ?: "Could not play this track"
+                                                onlineStatus = err
+                                                Toast.makeText(context, err, Toast.LENGTH_LONG).show()
+                                            } finally {
+                                                downloadingKey = null
+                                            }
+                                        }
+                                    }
+                                    .padding(10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                TrackArtwork(
+                                    artworkUri = r.artworkUrl,
+                                    size = 48.dp,
+                                    cornerRadius = LokalRadius.Sm,
+                                    seed = "${r.artist}:${r.title}"
+                                )
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(r.title, style = MaterialTheme.typography.titleMedium, color = palette.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(
+                                        r.album?.takeIf { it.isNotBlank() }?.let { "${r.artist} · $it" } ?: r.artist,
+                                        fontSize = LokalType.Small,
+                                        color = palette.textSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    val qBadge = listOfNotNull(
+                                        r.quality?.uppercase(),
+                                        if (r.atmosAvailable) "ATMOS" else null
+                                    ).joinToString(" · ")
+                                    if (qBadge.isNotBlank()) {
+                                        Text(qBadge, fontFamily = DMMonoFontFamily, fontSize = LokalType.Micro, color = palette.accent, maxLines = 1)
+                                    }
+                                }
+                                if (isBusy) {
+                                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = palette.accent)
+                                } else {
+                                    Icon(Icons.Default.PlayArrow, "Download & Play", tint = palette.accent)
+                                }
+                            }
                         }
                     }
                 }

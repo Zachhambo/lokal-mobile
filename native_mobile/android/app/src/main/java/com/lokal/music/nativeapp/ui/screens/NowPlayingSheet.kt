@@ -31,7 +31,10 @@ import androidx.compose.animation.core.EaseOutCubic
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.ui.geometry.Rect
@@ -256,6 +259,10 @@ fun NowPlayingFullSheet(
             "lyrics" -> {
                 rightMode = RightStageMode.LYRICS
                 mobileOverlayOpen = true
+                onConsumeInitialPanel()
+            }
+            "video" -> {
+                videoStageOpen = true
                 onConsumeInitialPanel()
             }
         }
@@ -1653,6 +1660,63 @@ private fun PlayerTimeline(
     onSeek: (Long) -> Unit
 ) {
     val clock by controller.clockState.collectAsStateWithLifecycle()
+    val isLiveRadio = track.id.startsWith("radio:")
+    if (isLiveRadio) {
+        val pulseTransition = rememberInfiniteTransition(label = "liveRadioDot")
+        val dotAlpha by pulseTransition.animateFloat(
+            initialValue = 0.45f,
+            targetValue = 1.0f,
+            animationSpec = infiniteRepeatable(tween(900), androidx.compose.animation.core.RepeatMode.Reverse),
+            label = "liveDotAlpha"
+        )
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(54.dp),
+            verticalArrangement = Arrangement.Center
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xFFFF453A).copy(alpha = dotAlpha))
+                )
+                Text(
+                    text = "LIVE",
+                    fontFamily = DMMonoFontFamily,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 1.2.sp,
+                    color = Color.White
+                )
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(2.dp)
+                        .clip(RoundedCornerShape(1.dp))
+                        .background(Color.White.copy(alpha = 0.22f))
+                )
+                val radioMeta = listOfNotNull(
+                    track.bitrateKbps?.takeIf { it > 0 }?.let { "$it kbps" },
+                    track.codec.takeIf { it.isNotBlank() && !it.equals("audio", true) }?.uppercase()
+                ).joinToString(" · ")
+                Text(
+                    text = radioMeta.ifBlank { state.activeRadioStationName ?: "Stream" },
+                    fontFamily = DMMonoFontFamily,
+                    fontSize = 11.sp,
+                    color = Color.White.copy(alpha = 0.68f),
+                    maxLines = 1
+                )
+            }
+        }
+        return
+    }
+
     val duration = (overrideDurationMs ?: clock.durationMs.takeIf { it > 0 } ?: state.durationMs).coerceAtLeast(1L)
     val effectivePositionMs = overridePositionMs ?: clock.positionMs
     var dragRatio by remember(track.id) { mutableStateOf<Float?>(null) }
@@ -1666,100 +1730,288 @@ private fun PlayerTimeline(
             .height(54.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
-        if (state.seekbarStyle == SeekbarStyle.WAVEFORM) {
-            val peaks = remember(track.id) { deterministicWaveformPeaks("${track.id}:${track.title}", 48) }
-            Canvas(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(34.dp)
-                    .pointerInput(track.id, duration) {
-                        detectTapGestures { offset ->
-                            val r = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
-                            onSeek((r * duration).toLong())
-                        }
-                    }
-                    .pointerInput(track.id, duration) {
-                        detectHorizontalDragGestures(
-                            onDragEnd = {
-                                dragRatio?.let { onSeek((it * duration).toLong()) }
-                                dragRatio = null
-                            },
-                            onDragCancel = { dragRatio = null },
-                            onHorizontalDrag = { change, _ ->
-                                dragRatio = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+        when (state.seekbarStyle) {
+            SeekbarStyle.WAVEFORM -> {
+                val peaks = remember(track.id) { deterministicWaveformPeaks("${track.id}:${track.title}", 48) }
+                Canvas(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(34.dp)
+                        .pointerInput(track.id, duration) {
+                            detectTapGestures { offset ->
+                                val r = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                onSeek((r * duration).toLong())
                             }
+                        }
+                        .pointerInput(track.id, duration) {
+                            detectHorizontalDragGestures(
+                                onDragEnd = {
+                                    dragRatio?.let { onSeek((it * duration).toLong()) }
+                                    dragRatio = null
+                                },
+                                onDragCancel = { dragRatio = null },
+                                onHorizontalDrag = { change, _ ->
+                                    dragRatio = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                }
+                            )
+                        }
+                ) {
+                    val n = peaks.size
+                    val gap = 2.5.dp.toPx()
+                    val barW = ((size.width - gap * (n - 1)) / n).coerceAtLeast(1.5f)
+                    val unplayed = Color.White.copy(alpha = 0.24f)
+                    for (idx in 0 until n) {
+                        val pk = peaks[idx].coerceIn(0.16f, 1.0f)
+                        val barH = size.height * pk
+                        val x = idx * (barW + gap)
+                        val y = (size.height - barH) * 0.5f
+                        val pct = idx.toFloat() / n.toFloat()
+                        drawRoundRect(
+                            color = if (pct <= progressRatio) Color.White else unplayed,
+                            topLeft = Offset(x, y),
+                            size = androidx.compose.ui.geometry.Size(barW, barH),
+                            cornerRadius = CornerRadius(barW * 0.5f, barW * 0.5f)
                         )
                     }
-            ) {
-                val n = peaks.size
-                val gap = 2.5.dp.toPx()
-                val barW = ((size.width - gap * (n - 1)) / n).coerceAtLeast(1.5f)
-                val unplayed = Color.White.copy(alpha = 0.24f)
-                for (idx in 0 until n) {
-                    val pk = peaks[idx].coerceIn(0.16f, 1.0f)
-                    val barH = size.height * pk
-                    val x = idx * (barW + gap)
-                    val y = (size.height - barH) * 0.5f
-                    val pct = idx.toFloat() / n.toFloat()
-                    drawRoundRect(
-                        color = if (pct <= progressRatio) Color.White else unplayed,
-                        topLeft = Offset(x, y),
-                        size = androidx.compose.ui.geometry.Size(barW, barH),
-                        cornerRadius = CornerRadius(barW * 0.5f, barW * 0.5f)
-                    )
                 }
             }
-        } else {
-            var dragging by remember(track.id) { mutableStateOf(false) }
-            val thumbSize by animateDpAsState(if (dragging) 13.dp else 10.dp, label = "seekThumb")
-            Canvas(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(34.dp)
-                    .pointerInput(track.id, duration) {
-                        detectTapGestures { offset ->
-                            val r = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
-                            onSeek((r * duration).toLong())
-                        }
-                    }
-                    .pointerInput(track.id, duration) {
-                        detectHorizontalDragGestures(
-                            onDragStart = { dragging = true },
-                            onDragEnd = {
-                                dragging = false
-                                dragRatio?.let { onSeek((it * duration).toLong()) }
-                                dragRatio = null
-                            },
-                            onDragCancel = {
-                                dragging = false
-                                dragRatio = null
-                            },
-                            onHorizontalDrag = { change, _ ->
-                                change.consume()
-                                dragRatio = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+
+            SeekbarStyle.WAVE -> {
+                val waveTransition = rememberInfiniteTransition(label = "waveSeek")
+                val wavePhase by waveTransition.animateFloat(
+                    initialValue = 0f,
+                    targetValue = (kotlin.math.PI * 2.0).toFloat(),
+                    animationSpec = infiniteRepeatable(tween(1900, easing = LinearEasing)),
+                    label = "wavePhase"
+                )
+                val ampScale by animateFloatAsState(
+                    targetValue = if (state.isPlaying) 1f else 0.15f,
+                    animationSpec = tween(320),
+                    label = "waveAmp"
+                )
+                Canvas(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(34.dp)
+                        .pointerInput(track.id, duration) {
+                            detectTapGestures { offset ->
+                                val r = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                onSeek((r * duration).toLong())
                             }
+                        }
+                        .pointerInput(track.id, duration) {
+                            detectHorizontalDragGestures(
+                                onDragEnd = {
+                                    dragRatio?.let { onSeek((it * duration).toLong()) }
+                                    dragRatio = null
+                                },
+                                onDragCancel = { dragRatio = null },
+                                onHorizontalDrag = { change, _ ->
+                                    change.consume()
+                                    dragRatio = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                }
+                            )
+                        }
+                ) {
+                    val cy = size.height * 0.5f
+                    val playX = (size.width * progressRatio).coerceIn(0f, size.width)
+                    val trackH = 3.dp.toPx()
+                    val amp = 4.2.dp.toPx() * ampScale
+                    val freq = 0.095f
+                    // Unplayed straight line
+                    if (playX < size.width) {
+                        drawLine(
+                            color = Color.White.copy(alpha = 0.24f),
+                            start = Offset(playX, cy),
+                            end = Offset(size.width, cy),
+                            strokeWidth = trackH,
+                            cap = androidx.compose.ui.graphics.StrokeCap.Round
                         )
                     }
-            ) {
-                val trackH = 3.dp.toPx()
-                val cy = size.height * 0.5f
-                drawRoundRect(
-                    color = Color.White.copy(alpha = 0.24f),
-                    topLeft = Offset(0f, cy - trackH * 0.5f),
-                    size = androidx.compose.ui.geometry.Size(size.width, trackH),
-                    cornerRadius = CornerRadius(trackH * 0.5f, trackH * 0.5f)
-                )
-                if (progressRatio > 0f) {
+                    // Played flowing sine wave
+                    if (playX > 1f) {
+                        val path = androidx.compose.ui.graphics.Path()
+                        val step = 4f
+                        var x = 0f
+                        while (x <= playX) {
+                            val y = cy + kotlin.math.sin((x * freq - wavePhase).toDouble()).toFloat() * amp
+                            if (x == 0f) path.moveTo(x, y) else path.lineTo(x, y)
+                            x += step
+                        }
+                        drawPath(
+                            path = path,
+                            color = Color.White,
+                            style = androidx.compose.ui.graphics.drawscope.Stroke(
+                                width = trackH,
+                                cap = androidx.compose.ui.graphics.StrokeCap.Round
+                            )
+                        )
+                    }
+                    drawCircle(color = Color.White, radius = 5.5.dp.toPx(), center = Offset(playX.coerceIn(5.5.dp.toPx(), (size.width - 5.5.dp.toPx()).coerceAtLeast(5.5.dp.toPx())), cy))
+                }
+            }
+
+            SeekbarStyle.PIXELS -> {
+                val peaks = remember(track.id) { deterministicWaveformPeaks("${track.id}:px", 36) }
+                Canvas(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(34.dp)
+                        .pointerInput(track.id, duration) {
+                            detectTapGestures { offset ->
+                                val r = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                onSeek((r * duration).toLong())
+                            }
+                        }
+                        .pointerInput(track.id, duration) {
+                            detectHorizontalDragGestures(
+                                onDragEnd = {
+                                    dragRatio?.let { onSeek((it * duration).toLong()) }
+                                    dragRatio = null
+                                },
+                                onDragCancel = { dragRatio = null },
+                                onHorizontalDrag = { change, _ ->
+                                    change.consume()
+                                    dragRatio = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                }
+                            )
+                        }
+                ) {
+                    val cols = peaks.size
+                    val rows = 3
+                    val gap = 2.dp.toPx()
+                    val cellW = ((size.width - gap * (cols - 1)) / cols).coerceAtLeast(2f)
+                    val cellH = 4.5.dp.toPx()
+                    val gridH = rows * cellH + (rows - 1) * gap
+                    val topOffset = (size.height - gridH) * 0.5f
+                    val activeCol = (progressRatio * cols).toInt().coerceIn(0, cols)
+                    for (c in 0 until cols) {
+                        val lit = c < activeCol
+                        val isHead = c == activeCol
+                        val densityFactor = peaks[c]
+                        for (r in 0 until rows) {
+                            val drawThis = r == 1 || densityFactor > (if (r == 0) 0.45f else 0.35f)
+                            if (!drawThis) continue
+                            val color = when {
+                                isHead -> Color.White
+                                lit -> Color.White.copy(alpha = 0.90f)
+                                else -> Color.White.copy(alpha = 0.18f)
+                            }
+                            drawRoundRect(
+                                color = color,
+                                topLeft = Offset(c * (cellW + gap), topOffset + r * (cellH + gap)),
+                                size = androidx.compose.ui.geometry.Size(cellW, cellH),
+                                cornerRadius = CornerRadius(1.2.dp.toPx(), 1.2.dp.toPx())
+                            )
+                        }
+                    }
+                }
+            }
+
+            SeekbarStyle.PILL -> {
+                var dragging by remember(track.id) { mutableStateOf(false) }
+                val barH by animateDpAsState(if (dragging) 12.dp else 8.dp, label = "pillSeekH")
+                Canvas(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(34.dp)
+                        .pointerInput(track.id, duration) {
+                            detectTapGestures { offset ->
+                                val r = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                onSeek((r * duration).toLong())
+                            }
+                        }
+                        .pointerInput(track.id, duration) {
+                            detectHorizontalDragGestures(
+                                onDragStart = { dragging = true },
+                                onDragEnd = {
+                                    dragging = false
+                                    dragRatio?.let { onSeek((it * duration).toLong()) }
+                                    dragRatio = null
+                                },
+                                onDragCancel = {
+                                    dragging = false
+                                    dragRatio = null
+                                },
+                                onHorizontalDrag = { change, _ ->
+                                    change.consume()
+                                    dragRatio = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                }
+                            )
+                        }
+                ) {
+                    val h = barH.toPx()
+                    val cy = size.height * 0.5f
+                    val r = CornerRadius(h * 0.5f, h * 0.5f)
                     drawRoundRect(
-                        color = Color.White,
+                        color = Color.White.copy(alpha = 0.22f),
+                        topLeft = Offset(0f, cy - h * 0.5f),
+                        size = androidx.compose.ui.geometry.Size(size.width, h),
+                        cornerRadius = r
+                    )
+                    if (progressRatio > 0f) {
+                        drawRoundRect(
+                            color = Color.White,
+                            topLeft = Offset(0f, cy - h * 0.5f),
+                            size = androidx.compose.ui.geometry.Size((size.width * progressRatio).coerceAtLeast(h), h),
+                            cornerRadius = r
+                        )
+                    }
+                }
+            }
+
+            SeekbarStyle.LINE -> {
+                var dragging by remember(track.id) { mutableStateOf(false) }
+                val thumbSize by animateDpAsState(if (dragging) 13.dp else 10.dp, label = "seekThumb")
+                Canvas(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(34.dp)
+                        .pointerInput(track.id, duration) {
+                            detectTapGestures { offset ->
+                                val r = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                onSeek((r * duration).toLong())
+                            }
+                        }
+                        .pointerInput(track.id, duration) {
+                            detectHorizontalDragGestures(
+                                onDragStart = { dragging = true },
+                                onDragEnd = {
+                                    dragging = false
+                                    dragRatio?.let { onSeek((it * duration).toLong()) }
+                                    dragRatio = null
+                                },
+                                onDragCancel = {
+                                    dragging = false
+                                    dragRatio = null
+                                },
+                                onHorizontalDrag = { change, _ ->
+                                    change.consume()
+                                    dragRatio = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                }
+                            )
+                        }
+                ) {
+                    val trackH = 3.dp.toPx()
+                    val cy = size.height * 0.5f
+                    drawRoundRect(
+                        color = Color.White.copy(alpha = 0.24f),
                         topLeft = Offset(0f, cy - trackH * 0.5f),
-                        size = androidx.compose.ui.geometry.Size(size.width * progressRatio, trackH),
+                        size = androidx.compose.ui.geometry.Size(size.width, trackH),
                         cornerRadius = CornerRadius(trackH * 0.5f, trackH * 0.5f)
                     )
+                    if (progressRatio > 0f) {
+                        drawRoundRect(
+                            color = Color.White,
+                            topLeft = Offset(0f, cy - trackH * 0.5f),
+                            size = androidx.compose.ui.geometry.Size(size.width * progressRatio, trackH),
+                            cornerRadius = CornerRadius(trackH * 0.5f, trackH * 0.5f)
+                        )
+                    }
+                    val thumbR = thumbSize.toPx() * 0.5f
+                    val cx = (thumbR + (size.width - thumbR * 2f) * progressRatio).coerceIn(thumbR, (size.width - thumbR).coerceAtLeast(thumbR))
+                    drawCircle(color = Color.White, radius = thumbR, center = Offset(cx, cy))
                 }
-                val thumbR = thumbSize.toPx() * 0.5f
-                val cx = (thumbR + (size.width - thumbR * 2f) * progressRatio).coerceIn(thumbR, (size.width - thumbR).coerceAtLeast(thumbR))
-                drawCircle(color = Color.White, radius = thumbR, center = Offset(cx, cy))
             }
         }
 
@@ -4649,19 +4901,21 @@ private fun PlayerAppearanceQuickSheet(
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Text("Seekbar Style", fontSize = LokalType.Small, fontWeight = FontWeight.SemiBold, color = Color.White)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
                     SeekbarStyle.entries.forEach { st ->
                         val active = state.seekbarStyle == st
                         Box(
                             modifier = Modifier
-                                .weight(1f)
                                 .clip(RoundedCornerShape(50))
                                 .background(if (active) palette.accent else Color.White.copy(alpha = 0.10f))
                                 .clickable { controller.setSeekbarStyle(st) }
-                                .padding(vertical = 5.dp),
+                                .padding(horizontal = 10.dp, vertical = 5.dp),
                             contentAlignment = Alignment.Center
                         ) {
-                            Text(st.shortLabel, fontSize = LokalType.Caption, fontWeight = FontWeight.Medium, color = if (active) palette.onAccent else Color.White)
+                            Text(st.shortLabel, fontSize = LokalType.Caption, fontWeight = FontWeight.Medium, color = if (active) palette.onAccent else Color.White, maxLines = 1)
                         }
                     }
                 }

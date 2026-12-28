@@ -113,7 +113,7 @@ enum class SettingsCategory(
     ),
     ABOUT(
         "About Lokal",
-        "Version 1.0.0 (Native), diagnostics, Rust Core & GPL-3.0 license",
+        "Version ${BuildConfig.VERSION_NAME} (Native), diagnostics, Rust Core & GPL-3.0 license",
         Icons.Default.Info,
         "about version rust license gpl logs crash diagnostics export"
     )
@@ -425,7 +425,7 @@ fun SettingsScreen(
 
                                     SettingsPillChoiceRow(
                                         title = "Seekbar Style",
-                                        subtitle = "Waveform peaks vs sleek hairline scrubber",
+                                        subtitle = "Bars, flowing sine wave, pixel matrix, pill, or hairline",
                                         options = SeekbarStyle.entries.map { it to it.label },
                                         selected = state.seekbarStyle,
                                         onSelect = { controller.setSeekbarStyle(it) }
@@ -1336,31 +1336,36 @@ fun SettingsScreen(
                                     }
                                 }
 
-                                val createLogDocLauncher = rememberLauncherForActivityResult(
-                                    contract = ActivityResultContracts.CreateDocument("text/plain")
-                                ) { uri: Uri? ->
-                                    if (uri != null) {
-                                        exportingLogs = true
-                                        val summary = buildStateSummary()
-                                        aboutScope.launch {
-                                            val result = withContext(Dispatchers.IO) {
-                                                runCatching {
-                                                    val report = LokalDiagnostics.buildExportReport(aboutContext, summary)
-                                                    val bytes = report.toByteArray(Charsets.UTF_8)
-                                                    aboutContext.contentResolver.openOutputStream(uri)?.use { out ->
-                                                        out.write(bytes)
-                                                    } ?: error("Could not open output stream")
-                                                    bytes.size
-                                                }
+                                fun shareLogsViaSheet() {
+                                    if (exportingLogs) return
+                                    exportingLogs = true
+                                    val summary = buildStateSummary()
+                                    aboutScope.launch {
+                                        val result = withContext(Dispatchers.IO) {
+                                            runCatching {
+                                                val report = LokalDiagnostics.buildExportReport(aboutContext, summary)
+                                                val dir = java.io.File(aboutContext.cacheDir, "share_cards").apply { mkdirs() }
+                                                val file = java.io.File(dir, "lokal-native-logs-${LokalDiagnostics.fileTimestamp()}.txt")
+                                                file.writeText(report, Charsets.UTF_8)
+                                                androidx.core.content.FileProvider.getUriForFile(
+                                                    aboutContext,
+                                                    "${aboutContext.packageName}.update_provider",
+                                                    file
+                                                )
                                             }
-                                            exportingLogs = false
-                                            result.onSuccess { size ->
-                                                val kb = (size / 1024).coerceAtLeast(1)
-                                                Toast.makeText(aboutContext, "Logs exported (${kb} KB)", Toast.LENGTH_SHORT).show()
-                                            }.onFailure { err ->
-                                                LokalDiagnostics.error("Diagnostics", "Export logs failed", err)
-                                                Toast.makeText(aboutContext, "Export failed: ${err.message ?: "unknown error"}", Toast.LENGTH_LONG).show()
+                                        }
+                                        exportingLogs = false
+                                        result.onSuccess { uri ->
+                                            val intent = Intent(Intent.ACTION_SEND).apply {
+                                                type = "text/plain"
+                                                putExtra(Intent.EXTRA_STREAM, uri)
+                                                putExtra(Intent.EXTRA_SUBJECT, "Lokal Native Logs")
+                                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                                             }
+                                            aboutContext.startActivity(Intent.createChooser(intent, "Share Lokal Logs"))
+                                        }.onFailure { err ->
+                                            LokalDiagnostics.error("Diagnostics", "Export logs failed", err)
+                                            Toast.makeText(aboutContext, "Export failed: ${err.message ?: "unknown error"}", Toast.LENGTH_LONG).show()
                                         }
                                     }
                                 }
@@ -1608,14 +1613,12 @@ fun SettingsScreen(
                                             verticalArrangement = Arrangement.spacedBy(8.dp)
                                         ) {
                                             Button(
-                                                onClick = {
-                                                    createLogDocLauncher.launch("lokal-native-logs-${LokalDiagnostics.fileTimestamp()}.txt")
-                                                },
+                                                onClick = { shareLogsViaSheet() },
                                                 enabled = !exportingLogs,
                                                 modifier = Modifier.fillMaxWidth(),
                                                 colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.onAccent)
                                             ) {
-                                                Text(if (exportingLogs) "Exporting…" else "Export Logs (.txt)", maxLines = 1)
+                                                Text(if (exportingLogs) "Preparing…" else "Share Logs (.txt)", maxLines = 1)
                                             }
                                             Row(
                                                 modifier = Modifier.fillMaxWidth(),

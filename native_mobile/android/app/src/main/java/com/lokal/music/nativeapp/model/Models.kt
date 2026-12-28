@@ -454,7 +454,10 @@ enum class PlayerArtworkStyle(val id: String, val label: String) {
 }
 
 enum class SeekbarStyle(val id: String, val label: String, val shortLabel: String) {
-    WAVEFORM("waveform", "Waveform", "Wave"),
+    WAVEFORM("waveform", "Waveform", "Bars"),
+    WAVE("wave", "Sine Wave", "Wave"),
+    PIXELS("pixels", "Pixels", "Pixels"),
+    PILL("pill", "Thick Pill", "Pill"),
     LINE("line", "Hairline", "Line");
 
     companion object {

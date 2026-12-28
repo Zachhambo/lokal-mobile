@@ -357,7 +357,7 @@ fn kouzu_ytm_search_fallback(key: &str, query: &str, limit: usize) -> Result<Vec
             .or_else(|| item.get("thumbnail"))
             .and_then(|v| v.as_str())
             .filter(|s| s.starts_with("https://"))
-            .map(|s| s.to_string());
+            .map(upgrade_ytm_artwork_url);
         out.push(OnlineTrack {
             id: vid.clone(),
             title,
@@ -411,6 +411,7 @@ pub fn kouzu_search(db: &LibraryDb, query: &str, limit: usize) -> Result<Vec<Onl
             t.source_name = "Kouzu".to_string();
             t.codec = "FLAC".to_string();
             t.quality = "LOSSLESS".to_string();
+            t.artwork_url = t.artwork_url.map(|u| upgrade_ytm_artwork_url(&u));
             t.needs_stream_resolve = true;
             t
         })
@@ -543,7 +544,7 @@ pub fn kouzu_resolve_stream(db: &LibraryDb, video_id: &str, prefer_saver: bool) 
     let mut triggered = false;
     let mut lossless_urls: Vec<String> = Vec::new();
     let mut m4a_urls: Vec<String> = Vec::new();
-    let retry_waits_ms = [0u64, 1500, 2500, 3500];
+    let retry_waits_ms = [0u64, 1200, 1800];
     for (attempt, wait_ms) in retry_waits_ms.iter().enumerate() {
         if *wait_ms > 0 {
             std::thread::sleep(Duration::from_millis(*wait_ms));
@@ -1667,7 +1668,7 @@ fn parse_ytm_row(row: &Value) -> Option<OnlineTrack> {
         .and_then(|t| t.get("url"))
         .and_then(|u| u.as_str())
         .filter(|u| u.starts_with("https://"))
-        .map(|s| s.to_string());
+        .map(upgrade_ytm_artwork_url);
     Some(OnlineTrack {
         id: vid.clone(),
         title,
@@ -1683,6 +1684,29 @@ fn parse_ytm_row(row: &Value) -> Option<OnlineTrack> {
         quality: "HIGH".to_string(),
         needs_stream_resolve: true,
     })
+}
+
+fn upgrade_ytm_artwork_url(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    if trimmed.contains("googleusercontent.com") || trimmed.contains("ggpht.com") {
+        if let Some(eq_idx) = trimmed.rfind('=') {
+            let suffix = &trimmed[eq_idx + 1..];
+            if suffix.starts_with('w') || suffix.starts_with('s') {
+                return format!("{}=w1080-h1080-l90-rj", &trimmed[..eq_idx]);
+            }
+        }
+    }
+    if trimmed.contains("i.ytimg.com/vi/") {
+        for small in ["/default.jpg", "/mqdefault.jpg"] {
+            if trimmed.ends_with(small) {
+                return trimmed.replace(small, "/hqdefault.jpg");
+            }
+        }
+    }
+    trimmed.to_string()
 }
 
 fn parse_mm_ss(s: &str) -> Option<i64> {

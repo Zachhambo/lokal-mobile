@@ -617,6 +617,21 @@ impl LokalCore {
                     "cached": true
                 }))
             }
+            "list_cached_music_videos" => {
+                let pairs = self.db.lock().list_music_video_matches()?;
+                let items: Vec<Value> = pairs
+                    .into_iter()
+                    .map(|(track_id, video_id)| {
+                        let thumb = music_video::thumbnail_url_for(&video_id);
+                        json!({
+                            "track_id": track_id,
+                            "video_id": video_id,
+                            "thumbnail_url": thumb
+                        })
+                    })
+                    .collect();
+                Ok(json!({ "items": items }))
+            }
             "fetch_lyrics_provider" => {
                 let artist = require_str(payload, "artist")?;
                 let title = require_str(payload, "title")?;

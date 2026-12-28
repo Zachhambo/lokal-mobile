@@ -336,7 +336,12 @@ fun MobileGlassDock(
                         base.clickable(
                             interactionSource = expandInteraction,
                             indication = null,
-                            onClick = onExpandDock
+                            onClick = {
+                                onExpandDock()
+                                if (activeTab == PrimaryTab.SEARCH) {
+                                    onSelectTab(mainTabs[shownTabIdx].first)
+                                }
+                            }
                         )
                     }
                 }
