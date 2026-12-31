@@ -228,6 +228,7 @@ fun NowPlayingFullSheet(
     var mobileOverlayOpen by remember { mutableStateOf(false) }
     var videoStageOpen by remember { mutableStateOf(false) }
     var videoFillMode by remember { mutableStateOf(false) }
+    var streamedDownloadBusy by remember { mutableStateOf(false) }
     var wasPlayingBeforeVideo by remember { mutableStateOf(false) }
     var videoPosMs by remember(track?.id, videoStageOpen) { mutableLongStateOf(0L) }
     var videoDurMs by remember(track?.id, videoStageOpen) { mutableLongStateOf(0L) }
@@ -1546,6 +1547,23 @@ fun NowPlayingFullSheet(
                     MoreMenuItem(Icons.Default.Send, "Send to desktop") {
                         controller.handoffPushToDesktop()
                         moreMenuOpen = false
+                    }
+                }
+                if (track.isRemoteStream) {
+                    MoreMenuItem(
+                        icon = Icons.Default.Download,
+                        label = if (streamedDownloadBusy) "Downloading…" else "Download to Music"
+                    ) {
+                        if (streamedDownloadBusy) return@MoreMenuItem
+                        streamedDownloadBusy = true
+                        controller.downloadTrackToMusic(track) { result ->
+                            streamedDownloadBusy = false
+                            val message = result.fold(
+                                onSuccess = { path -> "Downloaded to $path" },
+                                onFailure = { error -> error.message ?: "Download failed" }
+                            )
+                            Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+                        }
                     }
                 }
                 MoreMenuItem(Icons.Default.Radio, "Start radio") {

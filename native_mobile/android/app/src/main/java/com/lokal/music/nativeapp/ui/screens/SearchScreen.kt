@@ -65,7 +65,7 @@ fun SearchScreen(
     val addons by morneye.addons.collectAsState()
     val hasEnabledAddons = remember(addons) { addons.any { it.enabled } }
 
-    var scope by remember { mutableStateOf(SearchScopeTab.ALL) }
+    var scope by remember { mutableStateOf(SearchScopeTab.LIBRARY) }
     var onlineTracks by remember { mutableStateOf<List<OnlineTrack>>(emptyList()) }
     var onlineErrors by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var onlineResults by remember { mutableStateOf<List<MorneyeResult>>(emptyList()) }
@@ -378,10 +378,13 @@ fun SearchScreen(
                                     .fillMaxWidth()
                                     .lokalSurface(cornerRadius = LokalRadius.Lg)
                                     .clickable {
-                                        controller.playOnlineTrack(t) { err ->
-                                            onlineStatus = err
-                                            Toast.makeText(context, err, Toast.LENGTH_LONG).show()
-                                        }
+                                        controller.playOnlineTrack(
+                                            t,
+                                            onError = { err ->
+                                                onlineStatus = err
+                                                Toast.makeText(context, err, Toast.LENGTH_LONG).show()
+                                            }
+                                        )
                                     }
                                     .padding(10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -406,6 +409,28 @@ fun SearchScreen(
                                     if (qBadge.isNotBlank()) {
                                         Text(qBadge, fontFamily = DMMonoFontFamily, fontSize = LokalType.Micro, color = palette.textSecondary, maxLines = 1)
                                     }
+                                }
+                                IconButton(onClick = {
+                                    controller.playOnlineTrack(
+                                        t,
+                                        onResolved = { resolved ->
+                                            controller.downloadTrackToMusic(resolved) { result ->
+                                                val message = result.fold(
+                                                    onSuccess = { path -> "Downloaded to $path" },
+                                                    onFailure = { error -> error.message ?: "Download failed" }
+                                                )
+                                                onlineStatus = message
+                                                Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+                                            }
+                                        },
+                                        onError = { err ->
+                                            onlineStatus = err
+                                            Toast.makeText(context, err, Toast.LENGTH_LONG).show()
+                                        },
+                                        playResolved = false
+                                    )
+                                }) {
+                                    Icon(Icons.Default.Download, "Download", tint = palette.accent)
                                 }
                                 Icon(Icons.Default.PlayArrow, "Stream", tint = palette.accent)
                             }
@@ -488,6 +513,41 @@ fun SearchScreen(
                                 if (isBusy) {
                                     CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = palette.accent)
                                 } else {
+                                    IconButton(onClick = {
+                                        coroutineScope.launch {
+                                            downloadingKey = rowKey
+                                            try {
+                                                val file = morneye.fetch(r, preferAtmos = state.preferDolbyAtmos)
+                                                controller.importDownloadedFileToMusic(
+                                                    file,
+                                                    Track(
+                                                        id = "morneye:${r.addonKey}:${r.id}",
+                                                        title = r.title,
+                                                        artist = r.artist,
+                                                        album = r.album ?: "",
+                                                        durationMs = r.durationMs ?: 0L,
+                                                        uri = Uri.fromFile(file).toString(),
+                                                        artworkUri = r.artworkUrl
+                                                    )
+                                                ) { result ->
+                                                    val message = result.fold(
+                                                        onSuccess = { path -> "Downloaded to $path" },
+                                                        onFailure = { error -> error.message ?: "Download failed" }
+                                                    )
+                                                    onlineStatus = message
+                                                    Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+                                                }
+                                            } catch (e: Throwable) {
+                                                val err = e.message ?: "Download failed"
+                                                onlineStatus = err
+                                                Toast.makeText(context, err, Toast.LENGTH_LONG).show()
+                                            } finally {
+                                                downloadingKey = null
+                                            }
+                                        }
+                                    }) {
+                                        Icon(Icons.Default.Download, "Download", tint = palette.accent)
+                                    }
                                     Icon(Icons.Default.PlayArrow, "Download & Play", tint = palette.accent)
                                 }
                             }

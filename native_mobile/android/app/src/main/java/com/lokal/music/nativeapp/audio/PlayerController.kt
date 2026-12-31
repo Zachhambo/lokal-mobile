@@ -9,12 +9,15 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.content.ContentValues
 import android.database.ContentObserver
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.os.Handler
 import android.os.Looper
+import android.os.Environment
+import android.provider.MediaStore
 import android.media.audiofx.Equalizer
 import android.net.Uri
 import android.os.Build
@@ -41,6 +44,8 @@ import com.lokal.music.nativeapp.core.LokalDiagnostics
 import com.lokal.music.nativeapp.core.SpotifyWebSession
 import com.lokal.music.nativeapp.model.*
 import java.io.File
+import java.io.IOException
+import java.net.URL
 import java.lang.ref.WeakReference
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -4489,7 +4494,12 @@ class PlayerController(
     suspend fun onlineSearchAll(query: String, limit: Int = 15, source: String? = null): OnlineSearchResult =
         withContext(Dispatchers.IO) { core.onlineSearchAll(query, limit, source) }
 
-    fun playOnlineTrack(track: OnlineTrack, onError: (String) -> Unit = {}) {
+    fun playOnlineTrack(
+        track: OnlineTrack,
+        onResolved: ((Track) -> Unit)? = null,
+        onError: (String) -> Unit = {},
+        playResolved: Boolean = true
+    ) {
         onlinePlayJob?.cancel()
         val initialStatus = if (track.sourceId == "kouzu") {
             "Loading “${track.title}” from Kouzu (caching if uncached)…"
@@ -4688,13 +4698,131 @@ class PlayerController(
                 isRemoteStream = !finalUrl.startsWith("file://"),
                 httpHeaders = finalHeaders
             )
-            withContext(Dispatchers.Main) {
-                playQueue(listOf(playable), startIndex = 0, source = track.sourceName, keepShuffleOrder = true)
+            onResolved?.invoke(playable)
+            if (playResolved) {
+                withContext(Dispatchers.Main) {
+                    playQueue(listOf(playable), startIndex = 0, source = track.sourceName, keepShuffleOrder = true)
+                }
             }
             } finally {
                 _state.update { cur ->
                     if (cur.onlineLoadingStatus == null) cur
                     else cur.copy(onlineLoadingStatus = null)
+                }
+            }
+
+            fun downloadTrackToMusic(
+                track: Track,
+                onResult: (Result<String>) -> Unit
+            ) {
+                scope.launch(Dispatchers.IO) {
+                    try {
+                        val source = URL(track.uri)
+                        val connection = source.openConnection()
+                        track.httpHeaders.forEach { (key, value) -> connection.setRequestProperty(key, value) }
+                        connection.connectTimeout = 30_000
+                        connection.readTimeout = 30_000
+                        val mimeType = connection.contentType?.takeIf { it.isNotBlank() } ?: when {
+                            track.codec.contains("flac", ignoreCase = true) -> "audio/flac"
+                            track.codec.contains("mp3", ignoreCase = true) -> "audio/mpeg"
+                            track.codec.contains("ogg", ignoreCase = true) -> "audio/ogg"
+                            track.codec.contains("m4a", ignoreCase = true) -> "audio/mp4"
+                            else -> "audio/*"
+                        }
+                        val extension = when {
+                            mimeType.contains("flac") -> "flac"
+                            mimeType.contains("mpeg") -> "mp3"
+                            mimeType.contains("ogg") -> "ogg"
+                            mimeType.contains("mp4") -> "m4a"
+                            else -> track.codec.takeIf { it.matches(Regex("[a-z0-9]+", RegexOption.IGNORE_CASE)) } ?: "audio"
+                        }
+                        val safeTitle = track.title.replace(Regex("[\\\\/:*?\"<>|]"), "_").ifBlank { "Track" }
+                        val safeArtist = track.artist.replace(Regex("[\\\\/:*?\"<>|]"), "_").ifBlank { "Unknown Artist" }
+                        val displayName = "$safeArtist - $safeTitle.$extension"
+                        val values = ContentValues().apply {
+                            put(MediaStore.Audio.Media.DISPLAY_NAME, displayName)
+                            put(MediaStore.Audio.Media.MIME_TYPE, mimeType)
+                            put(MediaStore.Audio.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MUSIC}/Lokal")
+                            put(MediaStore.Audio.Media.TITLE, track.title)
+                            put(MediaStore.Audio.Media.ARTIST, track.artist)
+                            put(MediaStore.Audio.Media.ALBUM, track.album)
+                            put(MediaStore.Audio.Media.IS_PENDING, 1)
+                        }
+                        val resolver = context.contentResolver
+                        val uri = resolver.insert(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, values)
+                            ?: throw IOException("Could not create Music-library file")
+                        try {
+                            resolver.openOutputStream(uri)?.use { output ->
+                                connection.getInputStream().use { input ->
+                                    input.copyTo(output)
+                                }
+                            } ?: throw IOException("Could not open Music-library file")
+                            values.clear()
+                            values.put(MediaStore.Audio.Media.IS_PENDING, 0)
+                            resolver.update(uri, values, null, null)
+                            withContext(Dispatchers.Main) {
+                                onResult(Result.success("${Environment.DIRECTORY_MUSIC}/Lokal/$displayName"))
+                            }
+                        } catch (e: Throwable) {
+                            resolver.delete(uri, null, null)
+                            throw e
+                        }
+                    } catch (e: Throwable) {
+                        withContext(Dispatchers.Main) {
+                            onResult(Result.failure(e))
+                        }
+                    }
+                }
+
+                fun importDownloadedFileToMusic(
+                    sourceFile: File,
+                    track: Track,
+                    onResult: (Result<String>) -> Unit
+                ) {
+                    scope.launch(Dispatchers.IO) {
+                        try {
+                            val mimeType = when {
+                                sourceFile.extension.equals("flac", ignoreCase = true) -> "audio/flac"
+                                sourceFile.extension.equals("mp3", ignoreCase = true) -> "audio/mpeg"
+                                sourceFile.extension.equals("ogg", ignoreCase = true) -> "audio/ogg"
+                                sourceFile.extension.equals("m4a", ignoreCase = true) -> "audio/mp4"
+                                else -> "audio/*"
+                            }
+                            val safeTitle = track.title.replace(Regex("[\\\\/:*?\"<>|]"), "_").ifBlank { "Track" }
+                            val safeArtist = track.artist.replace(Regex("[\\\\/:*?\"<>|]"), "_").ifBlank { "Unknown Artist" }
+                            val displayName = "$safeArtist - $safeTitle.${sourceFile.extension.ifBlank { "audio" }}"
+                            val values = ContentValues().apply {
+                                put(MediaStore.Audio.Media.DISPLAY_NAME, displayName)
+                                put(MediaStore.Audio.Media.MIME_TYPE, mimeType)
+                                put(MediaStore.Audio.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MUSIC}/Lokal")
+                                put(MediaStore.Audio.Media.TITLE, track.title)
+                                put(MediaStore.Audio.Media.ARTIST, track.artist)
+                                put(MediaStore.Audio.Media.ALBUM, track.album)
+                                put(MediaStore.Audio.Media.IS_PENDING, 1)
+                            }
+                            val resolver = context.contentResolver
+                            val uri = resolver.insert(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, values)
+                                ?: throw IOException("Could not create Music-library file")
+                            try {
+                                resolver.openOutputStream(uri)?.use { output ->
+                                    sourceFile.inputStream().use { input -> input.copyTo(output) }
+                                } ?: throw IOException("Could not open Music-library file")
+                                values.clear()
+                                values.put(MediaStore.Audio.Media.IS_PENDING, 0)
+                                resolver.update(uri, values, null, null)
+                                withContext(Dispatchers.Main) {
+                                    onResult(Result.success("${Environment.DIRECTORY_MUSIC}/Lokal/$displayName"))
+                                }
+                            } catch (e: Throwable) {
+                                resolver.delete(uri, null, null)
+                                throw e
+                            }
+                        } catch (e: Throwable) {
+                            withContext(Dispatchers.Main) {
+                                onResult(Result.failure(e))
+                            }
+                        }
+                    }
                 }
             }
         }
