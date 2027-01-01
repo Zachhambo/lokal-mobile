@@ -85,11 +85,14 @@ class _KonnektedDiscoveryViewState
   String? _expandedCategory;
   final _shelfStore = const DiscoveryShelfLayoutStore();
   final _shelfLayouts = <String, DiscoveryShelfLayout>{};
+  final _providerStore = const DiscoveryProviderVisibilityStore();
+  Set<String> _hiddenProviders = <String>{};
 
   @override
   void initState() {
     super.initState();
     unawaited(_restoreShelfLayouts());
+    unawaited(_restoreHiddenProviders());
     Future.microtask(() {
       if (mounted) ref.read(konnektedDiscoveryProvider.notifier).load();
     });
@@ -101,6 +104,132 @@ class _KonnektedDiscoveryViewState
       if (!mounted) return;
       setState(() => _shelfLayouts.putIfAbsent(provider, () => layout));
     }
+  }
+
+  Future<void> _restoreHiddenProviders() async {
+    final hidden = await _providerStore.readHidden();
+    if (!mounted) return;
+    setState(() => _hiddenProviders = hidden);
+  }
+
+  static String _providerName(KonnektedDiscoverySource source) =>
+      switch (source) {
+        KonnektedDiscoverySource.listenbrainz => 'ListenBrainz',
+        KonnektedDiscoverySource.youtube => 'YouTube',
+        KonnektedDiscoverySource.spotify => 'Spotify',
+        KonnektedDiscoverySource.lastfm => 'Last.fm',
+        KonnektedDiscoverySource.releases => 'Releases',
+      };
+
+  /// Changes apply immediately and persist, like the shelf layouts. At least
+  /// one provider always stays on, and hiding the active one moves to the
+  /// first provider that is still shown.
+  Future<void> _setProviderVisible(
+    KonnektedDiscoverySource source,
+    bool show,
+  ) async {
+    final next = Set<String>.of(_hiddenProviders);
+    if (show) {
+      next.remove(source.name);
+    } else {
+      next.add(source.name);
+    }
+    final remaining = [
+      for (final provider in KonnektedDiscoverySource.values)
+        if (!next.contains(provider.name)) provider,
+    ];
+    if (remaining.isEmpty) return;
+    final previous = _hiddenProviders;
+    setState(() => _hiddenProviders = next);
+    try {
+      await _providerStore.writeHidden(next);
+    } catch (_) {
+      if (mounted) {
+        setState(() => _hiddenProviders = previous);
+        _say(lokalText('Could not save Discovery providers. Try again.'));
+      }
+      return;
+    }
+    if (!show &&
+        mounted &&
+        ref.read(konnektedDiscoveryProvider).source == source) {
+      await _selectDiscoverySource(remaining.first);
+    }
+  }
+
+  Future<void> _customizeProviders() async {
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (sheetContext) => StatefulBuilder(
+        builder: (sheetContext, update) {
+          // Rebuilt after each switch, from the state's hidden set.
+          final hidden = _hiddenProviders;
+          final visibleCount =
+              KonnektedDiscoverySource.values.length - hidden.length;
+          return SafeArea(
+            top: false,
+            child: ConstrainedBox(
+              constraints: BoxConstraints(
+                maxHeight: MediaQuery.sizeOf(sheetContext).height * .85,
+              ),
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      lokalText('Discovery providers'),
+                      style: Theme.of(sheetContext).textTheme.titleLarge,
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      lokalText(
+                        'Enable or hide providers. Changes apply instantly and persist.',
+                      ),
+                      style: TextStyle(color: sheetContext.lokal.muted),
+                    ),
+                    const SizedBox(height: 8),
+                    for (final provider in KonnektedDiscoverySource.values)
+                      SwitchListTile(
+                        key: ValueKey('discovery-provider-${provider.name}'),
+                        contentPadding: EdgeInsets.zero,
+                        title: Text(lokalText(_providerName(provider))),
+                        subtitle:
+                            provider == KonnektedDiscoverySource.releases
+                            ? null
+                            : TextButton(
+                                style: TextButton.styleFrom(
+                                  alignment: Alignment.centerLeft,
+                                  padding: EdgeInsets.zero,
+                                  minimumSize: const Size(44, 36),
+                                ),
+                                onPressed: () {
+                                  Navigator.of(sheetContext).pop();
+                                  unawaited(_customize(provider));
+                                },
+                                child: Text(lokalText('Edit shelves')),
+                              ),
+                        value: !hidden.contains(provider.name),
+                        // The last visible provider cannot be switched off.
+                        onChanged:
+                            (!hidden.contains(provider.name) && visibleCount <= 1)
+                            ? null
+                            : (show) async {
+                                await _setProviderVisible(provider, show);
+                                if (sheetContext.mounted) update(() {});
+                              },
+                      ),
+                  ],
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    );
   }
 
   DiscoveryShelfLayout _layout(KonnektedDiscoverySource source) =>
@@ -601,6 +730,8 @@ class _KonnektedDiscoveryViewState
               unawaited(_selectDiscoverySource(next));
             },
             onCustomize: (provider) => unawaited(_customize(provider)),
+            hiddenProviders: _hiddenProviders,
+            onCustomizeProviders: () => unawaited(_customizeProviders()),
           ),
           KonnektedReleasesView(followStore: widget.followStore),
         ],
@@ -681,6 +812,8 @@ class _KonnektedDiscoveryViewState
             unawaited(_selectDiscoverySource(next));
           },
           onCustomize: (provider) => unawaited(_customize(provider)),
+          hiddenProviders: _hiddenProviders,
+          onCustomizeProviders: () => unawaited(_customizeProviders()),
         ),
         if (discovery.error != null)
           Padding(
@@ -997,6 +1130,8 @@ class _KonnektedDiscoveryViewState
             unawaited(_selectDiscoverySource(next));
           },
           onCustomize: (provider) => unawaited(_customize(provider)),
+          hiddenProviders: _hiddenProviders,
+          onCustomizeProviders: () => unawaited(_customizeProviders()),
         ),
         if (snapshot.hasError)
           Padding(
@@ -1177,11 +1312,19 @@ class _Header extends StatelessWidget {
     required this.source,
     required this.onSourceChanged,
     required this.onCustomize,
+    this.hiddenProviders = const <String>{},
+    this.onCustomizeProviders,
   });
 
   final KonnektedDiscoverySource source;
   final ValueChanged<KonnektedDiscoverySource> onSourceChanged;
   final ValueChanged<KonnektedDiscoverySource> onCustomize;
+
+  /// Provider names the listener hid; the active provider always stays shown.
+  final Set<String> hiddenProviders;
+
+  /// Opens the provider and shelf customizer from a visible button.
+  final VoidCallback? onCustomizeProviders;
 
   @override
   Widget build(BuildContext context) => Padding(
@@ -1197,19 +1340,46 @@ class _Header extends StatelessWidget {
             mainAxisSize: MainAxisSize.min,
             children: [
               for (final provider in KonnektedDiscoverySource.values)
-                _ProviderChip(
-                  label: lokalText(switch (provider) {
-                    KonnektedDiscoverySource.listenbrainz => 'ListenBrainz',
-                    KonnektedDiscoverySource.youtube => 'YouTube',
-                    KonnektedDiscoverySource.spotify => 'Spotify',
-                    KonnektedDiscoverySource.lastfm => 'Last.fm',
-                    KonnektedDiscoverySource.releases => 'Releases',
-                  }),
-                  selected: source == provider,
-                  onTap: () => onSourceChanged(provider),
-                  onLongPress: provider == KonnektedDiscoverySource.releases
-                      ? null
-                      : () => onCustomize(provider),
+                if (provider == source ||
+                    !hiddenProviders.contains(provider.name))
+                  _ProviderChip(
+                    label: lokalText(switch (provider) {
+                      KonnektedDiscoverySource.listenbrainz => 'ListenBrainz',
+                      KonnektedDiscoverySource.youtube => 'YouTube',
+                      KonnektedDiscoverySource.spotify => 'Spotify',
+                      KonnektedDiscoverySource.lastfm => 'Last.fm',
+                      KonnektedDiscoverySource.releases => 'Releases',
+                    }),
+                    selected: source == provider,
+                    onTap: () => onSourceChanged(provider),
+                    onLongPress: provider == KonnektedDiscoverySource.releases
+                        ? null
+                        : () => onCustomize(provider),
+                  ),
+              if (onCustomizeProviders != null)
+                Semantics(
+                  button: true,
+                  label: lokalText('Customize Discovery'),
+                  onTap: onCustomizeProviders,
+                  excludeSemantics: true,
+                  child: Tooltip(
+                    message: lokalText('Customize Discovery'),
+                    child: Material(
+                      color: Colors.transparent,
+                      child: InkWell(
+                        onTap: onCustomizeProviders,
+                        borderRadius: BorderRadius.circular(999),
+                        child: SizedBox.square(
+                          dimension: 44,
+                          child: Icon(
+                            Icons.tune_rounded,
+                            size: 18,
+                            color: context.lokal.muted.withValues(alpha: .8),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
                 ),
             ],
           ),

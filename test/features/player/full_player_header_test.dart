@@ -33,6 +33,7 @@ void main() {
           outputIcon: LucideIcons.speaker,
           song: song,
           brightArtwork: bright,
+          albumTitle: 'Album',
           onClose: () {},
           onOutput: () {},
           onMore: () {},
@@ -42,10 +43,10 @@ void main() {
     ),
   );
   Color ink(WidgetTester tester) =>
-      tester.widget<Text>(find.text('Speaker')).style!.color!;
+      tester.widget<Text>(find.text('Album')).style!.color!;
   void expectGlyphsMatch(WidgetTester tester, Color color) {
     for (final glyph in [
-      LucideIcons.chevronLeft,
+      LucideIcons.chevronDown,
       LucideIcons.speaker,
       Icons.download_rounded,
       Icons.more_vert,
@@ -128,6 +129,7 @@ void main() {
         '$platform header stays readable and tappable on bright covers at $scale text',
         (tester) async {
           const name = 'Google Pixel Tablet Living Room';
+          const album = 'Greatest Hits of the Very Long Album Name';
           final boundary = GlobalKey(), calls = <String>[];
           final cover = ValueNotifier<Color>(Colors.white);
           final semantics = tester.ensureSemantics();
@@ -162,6 +164,8 @@ void main() {
                                       song: song,
                                       brightArtwork:
                                           value.computeLuminance() >= .18,
+                                      albumTitle: album,
+                                      onAlbumTap: () => calls.add('album'),
                                       onClose: () => calls.add('close'),
                                       onOutput: () => calls.add('output'),
                                       onMore: () => calls.add('more'),
@@ -181,7 +185,7 @@ void main() {
           );
           await tester.pumpAndSettle();
           final pill = find.ancestor(
-            of: find.text(name),
+            of: find.byIcon(LucideIcons.speaker),
             matching: find.byType(BackdropFilter),
           );
           final more = find.ancestor(
@@ -190,14 +194,26 @@ void main() {
           );
           final pillRect = tester.getRect(pill),
               moreRect = tester.getRect(more);
-          expect(
-            pillRect.center.dx,
-            closeTo(tester.getRect(find.byType(FullPlayerHeader)).center.dx, 1),
-            reason: 'the device pill must center on the player, not in an unbalanced Row',
+          final closeRect = tester.getRect(
+            find.ancestor(
+              of: find.byIcon(LucideIcons.chevronDown),
+              matching: find.byType(BackdropFilter),
+            ),
           );
+          final labelRect = tester.getRect(find.text(album));
+          expect(
+            labelRect.left,
+            greaterThan(closeRect.right),
+            reason: 'the context label sits between minimize and output',
+          );
+          expect(labelRect.right, lessThan(pillRect.left));
           expect(
             pillRect.right,
             lessThan(tester.getRect(find.byIcon(Icons.download_rounded)).left),
+          );
+          expect(
+            tester.getRect(find.byType(FullPlayerHeader)).height,
+            greaterThanOrEqualTo(58),
           );
           // Dark artwork stays light-on-dark; bright artwork becomes dark
           // ink over transparent frost rather than opaque black buttons.
@@ -265,11 +281,14 @@ void main() {
               image.dispose();
             });
           }
-          await tester.tap(find.byIcon(LucideIcons.chevronLeft));
-          await tester.tap(find.text(name));
+          await tester.tap(find.byIcon(LucideIcons.chevronDown));
+          await tester.tap(find.byIcon(LucideIcons.speaker));
+          await tester.tap(find.text(album));
           await tester.tap(find.byIcon(Icons.more_vert));
-          expect(calls, ['close', 'output', 'more']);
+          expect(calls, ['close', 'output', 'album', 'more']);
           expect(find.bySemanticsLabel('More options'), findsOneWidget);
+          expect(find.bySemanticsLabel('Minimize player'), findsOneWidget);
+          expect(find.bySemanticsLabel(name), findsOneWidget);
           expect(tester.takeException(), isNull);
           await tester.pumpWidget(const SizedBox.shrink());
           cover.dispose();

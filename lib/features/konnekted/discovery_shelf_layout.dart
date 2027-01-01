@@ -159,3 +159,32 @@ class DiscoveryShelfLayoutStore {
     }
   }
 }
+
+/// Which Discovery providers the listener keeps in the provider strip.
+///
+/// Stores the *hidden* provider names, so a provider added later appears by
+/// default. Callers keep at least one provider visible.
+class DiscoveryProviderVisibilityStore {
+  const DiscoveryProviderVisibilityStore({this.preferences});
+
+  final Future<SharedPreferences> Function()? preferences;
+
+  Future<SharedPreferences> _prefs() =>
+      (preferences ?? SharedPreferences.getInstance)();
+
+  static const _key = 'lokal.discovery.providers.v1.hidden';
+
+  Future<Set<String>> readHidden() async {
+    try {
+      return (await _prefs()).getStringList(_key)?.toSet() ?? <String>{};
+    } catch (_) {
+      return <String>{};
+    }
+  }
+
+  Future<void> writeHidden(Set<String> hidden) async {
+    final prefs = await _prefs();
+    final saved = await prefs.setStringList(_key, hidden.toList()..sort());
+    if (!saved) throw StateError('Discovery providers save rejected');
+  }
+}

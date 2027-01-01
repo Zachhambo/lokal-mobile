@@ -1,0 +1,66 @@
+name: Bug Report
+description: Report a bug or unexpected behavior in Lokal Mobile
+title: "[BUG] "
+type: Bug
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: Describe the bug
+      description: A clear and concise description of what the bug is.
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Steps to reproduce the behavior.
+      placeholder: |
+        1. Go to '...'
+        2. Tap on '...'
+        3. See error
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+      description: A clear and concise description of what you expected to happen.
+    validations:
+      required: false
+
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      options:
+        - Android
+        - iOS
+    validations:
+      required: true
+
+  - type: input
+    id: device
+    attributes:
+      label: Device & OS Version
+      placeholder: "e.g. Pixel 8 (Android 15) / iPhone 15 (iOS 18)"
+    validations:
+      required: true
+
+  - type: input
+    id: app_version
+    attributes:
+      label: Lokal Mobile Version
+      placeholder: "e.g. Release / Nightly build version"
+    validations:
+      required: true
+
+  - type: textarea
+    id: context
+    attributes:
+      label: Logs / Screenshots / Additional context
+      description: Attach screenshots, logs, or any other relevant context here.
+    validations:
+      required: false

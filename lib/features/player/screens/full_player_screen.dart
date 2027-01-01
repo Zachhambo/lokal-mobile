@@ -55,6 +55,7 @@ import 'package:flick/core/utils/app_log.dart';
 import '../widgets/lyrics_subline_timing.dart';
 import '../widgets/flowing_lyric_subline.dart';
 import '../widgets/immersive_lyrics_stage.dart';
+import 'package:flick/widgets/lokal/lokal_rotating_cd.dart';
 import '../widgets/video_space_layout.dart';
 import '../widgets/space_cover_bloom_reveal.dart';
 import '../widgets/material_player_thumb.dart';
@@ -1830,6 +1831,10 @@ class _FullPlayerScreenState extends ConsumerState<FullPlayerScreen>
       onClose: _close,
       onOutput: () => unawaited(PlaybackOutputPicker.show(context)),
       onMore: () => unawaited(_openMore(song)),
+      albumTitle: song.album,
+      onAlbumTap: (song.album?.trim().isNotEmpty ?? false)
+          ? () => unawaited(openLokalAlbumForSong(context, song))
+          : null,
     );
   }
 
@@ -2389,6 +2394,16 @@ class _FullPlayerScreenState extends ConsumerState<FullPlayerScreen>
         current &&
         _videoActive &&
         song.id == (_videoOverrideSong ?? widget.videoSong)?.id;
+    // The Rotating CD presentation shows the still cover on a spinning disc.
+    // Fullscreen cover and video keep their own presentation.
+    final rotatingCd = ref.watch(
+      lokalAppearanceProvider.select(
+        (look) => look.rotatingCd && !look.fullscreenCover,
+      ),
+    );
+    final ultraPerformance = ref.watch(
+      lokalAppearanceProvider.select((look) => look.ultraPerformanceMode),
+    );
     Widget art = showVideo
         ? ClipRRect(
             borderRadius: _usesEmbeddedVideo ? BorderRadius.zero : radius,
@@ -2402,6 +2417,14 @@ class _FullPlayerScreenState extends ConsumerState<FullPlayerScreen>
                 showControls: false,
                 onFullscreen: _immersiveLyrics ? null : _toggleVideoFullscreen,
               ),
+            ),
+          )
+        : rotatingCd
+        ? ValueListenableBuilder<bool>(
+            valueListenable: _player.isPlayingNotifier,
+            builder: (context, playing, _) => LokalRotatingCd(
+              spinning: current && progress < .999 && playing && !ultraPerformance,
+              child: still,
             ),
           )
         : ClipRRect(
@@ -2930,54 +2953,92 @@ class _FullPlayerScreenState extends ConsumerState<FullPlayerScreen>
   // ───────────────────────────── chips ─────────────────────────────
 
   Widget _chipRow() {
+    // Horizontally scrolling strip of fully rounded pills: translucent fill,
+    // hairline border, an optional count badge, and an accent-tinted state
+    // when the destination is open.
     Widget chip(
       IconData icon,
       String label,
       VoidCallback onTap, {
       bool active = false,
-      double? width,
       String? semanticLabel,
+      String? badge,
     }) {
+      final accent = context.lokal.accent;
       return Padding(
-        padding: const EdgeInsets.only(right: 2),
+        padding: const EdgeInsets.symmetric(horizontal: 4),
         child: Semantics(
           button: true,
           label: semanticLabel ?? label,
           selected: active,
           onTap: onTap,
           excludeSemantics: true,
-          child: SizedBox(
-            width: width,
-            child: _pill(
-              selected: active,
-              compact: true,
+          child: Material(
+            color: Colors.white.withValues(alpha: active ? .22 : .07),
+            shape: StadiumBorder(
+              side: BorderSide(
+                color: Colors.white.withValues(alpha: active ? .45 : .16),
+              ),
+            ),
+            child: InkWell(
+              customBorder: const StadiumBorder(),
               onTap: onTap,
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(
-                    icon,
-                    size: 19,
-                    color: active
-                        ? FullPlayerVisuals.primaryText
-                        : FullPlayerVisuals.secondaryText,
-                  ),
-                  const SizedBox(width: 4),
-                  Flexible(
-                    child: Text(
-                      label,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        fontFamily: _font,
-                        fontSize: 12,
-                        fontWeight: FontWeight.w500,
-                        color: FullPlayerVisuals.primaryText,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(minHeight: 40),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 14),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        icon,
+                        size: 17,
+                        color: active
+                            ? FullPlayerVisuals.primaryText
+                            : FullPlayerVisuals.secondaryText,
                       ),
-                    ),
+                      const SizedBox(width: 6),
+                      Text(
+                        label,
+                        maxLines: 1,
+                        style: const TextStyle(
+                          fontFamily: _font,
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w500,
+                          color: FullPlayerVisuals.primaryText,
+                        ),
+                      ),
+                      if (badge != null) ...[
+                        const SizedBox(width: 6),
+                        DecoratedBox(
+                          decoration: BoxDecoration(
+                            color: accent.withValues(alpha: .24),
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 6,
+                              vertical: 2,
+                            ),
+                            child: Text(
+                              badge,
+                              maxLines: 1,
+                              style: TextStyle(
+                                fontSize: 10,
+                                height: 1.1,
+                                fontWeight: FontWeight.w600,
+                                fontFeatures: const [
+                                  FontFeature.tabularFigures(),
+                                ],
+                                color: accent,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
                   ),
-                ],
+                ),
               ),
             ),
           ),
@@ -2991,22 +3052,22 @@ class _FullPlayerScreenState extends ConsumerState<FullPlayerScreen>
             44 +
             (MediaQuery.textScalerOf(context).scale(12) - 12).clamp(0, 24) *
                 1.4,
-        child: ListView(
+        child: SingleChildScrollView(
           scrollDirection: Axis.horizontal,
-          children: [
-            chip(
-              LucideIcons.listMusic,
-              l10n.queue,
-              _toggleQueue,
-              active: _queue.isOpen && !_showLyrics,
-              width: (constraints.maxWidth - 8) / 4,
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          child: ConstrainedBox(
+            // Centered while every pill fits; scrolls on narrow phones.
+            constraints: BoxConstraints(
+              minWidth: math.max(0.0, constraints.maxWidth - 24),
             ),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
             chip(
               LucideIcons.messageSquareQuote,
               l10n.lyrics,
               _toggleLyrics,
               active: _showLyrics,
-              width: (constraints.maxWidth - 8) / 4,
             ),
             if (_lyricsForSongId ==
                     ((_videoActive
@@ -3020,15 +3081,23 @@ class _FullPlayerScreenState extends ConsumerState<FullPlayerScreen>
                 'Space',
                 _toggleImmersiveLyrics,
                 active: _immersiveLyrics,
-                width: (constraints.maxWidth - 8) / 4,
               ),
+            ValueListenableBuilder<List<Song>>(
+              valueListenable: _player.queueNotifier,
+              builder: (_, queue, __) => chip(
+                LucideIcons.listMusic,
+                l10n.queue,
+                _toggleQueue,
+                active: _queue.isOpen && !_showLyrics,
+                badge: queue.isEmpty ? null : '${queue.length}',
+              ),
+            ),
             if (_videoOverrideId != null)
               chip(
                 LucideIcons.disc3,
                 'Audio',
                 _exitVideoMode,
                 active: true,
-                width: (constraints.maxWidth - 8) / 4,
               )
             else if (_player.currentSongNotifier.value case final current?)
               ValueListenableBuilder(
@@ -3053,8 +3122,7 @@ class _FullPlayerScreenState extends ConsumerState<FullPlayerScreen>
                               ? _enterVideoMode(current, automatic!)
                               : openCopiedTrackClip(context, current, clip),
                         ),
-                        width: (constraints.maxWidth - 8) / 4,
-                      );
+                              );
                     },
                   ),
                 ),
@@ -3066,7 +3134,6 @@ class _FullPlayerScreenState extends ConsumerState<FullPlayerScreen>
                 remaining == null ? lokalText('Sleep') : _clock(remaining),
                 () => SleepTimerBottomSheet.show(context, _player),
                 active: remaining != null,
-                width: (constraints.maxWidth - 8) / 4,
               ),
             ),
             if (!_videoActive)
@@ -3110,8 +3177,7 @@ class _FullPlayerScreenState extends ConsumerState<FullPlayerScreen>
                             .read(movingCoverSettingsProvider.notifier)
                             .setSongEnabled(movingCoverSongKey(song), disabled),
                         active: !disabled,
-                        width: (constraints.maxWidth - 8) / 4,
-                      );
+                              );
                     },
                   ),
                 ),
@@ -3124,7 +3190,6 @@ class _FullPlayerScreenState extends ConsumerState<FullPlayerScreen>
                     : '${speed.toStringAsFixed(2)}x',
                 () => SpeedBottomSheet.show(context, _player),
                 active: (speed - 1.0).abs() >= 0.01,
-                width: (constraints.maxWidth - 8) / 4,
               ),
             ),
             ValueListenableBuilder<double>(
@@ -3138,16 +3203,16 @@ class _FullPlayerScreenState extends ConsumerState<FullPlayerScreen>
                 active: pitch.abs() >= 0.01,
                 semanticLabel:
                     '${l10n.pitch}: ${l10n.pitchSemitones(pitch.round())}',
-                width: (constraints.maxWidth - 8) / 4,
               ),
             ),
             chip(
               LucideIcons.slidersHorizontal,
               l10n.equalizer,
               _openEqualizer,
-              width: (constraints.maxWidth - 8) / 4,
             ),
-          ],
+              ],
+            ),
+          ),
         ),
       ),
     );

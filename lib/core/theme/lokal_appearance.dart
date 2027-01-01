@@ -23,6 +23,7 @@ class LokalAppearance {
     this.performanceMode = true,
     this.ultraPerformanceMode = false,
     this.fullscreenCover = false,
+    this.rotatingCd = false,
     this.unboxedPlayerControls = false,
     this.showHomeGreeting = true,
     this.resolutionTagsInLists = false,
@@ -51,6 +52,10 @@ class LokalAppearance {
 
   /// Edge-to-edge artwork behind full-player controls, with no live blur.
   final bool fullscreenCover;
+
+  /// Presents the full-player cover as a slowly spinning CD (still art, no
+  /// Canvas); spinning pauses with playback, reduced motion and Ultra mode.
+  final bool rotatingCd;
   final bool unboxedPlayerControls;
 
   /// Whether both greeting lines appear in every Home mode.
@@ -75,6 +80,7 @@ class LokalAppearance {
     bool? performanceMode,
     bool? ultraPerformanceMode,
     bool? fullscreenCover,
+    bool? rotatingCd,
     bool? unboxedPlayerControls,
     bool? showHomeGreeting,
     bool? resolutionTagsInLists,
@@ -86,6 +92,7 @@ class LokalAppearance {
     performanceMode: performanceMode ?? this.performanceMode,
     ultraPerformanceMode: ultraPerformanceMode ?? this.ultraPerformanceMode,
     fullscreenCover: fullscreenCover ?? this.fullscreenCover,
+    rotatingCd: rotatingCd ?? this.rotatingCd,
     unboxedPlayerControls: unboxedPlayerControls ?? this.unboxedPlayerControls,
     showHomeGreeting: showHomeGreeting ?? this.showHomeGreeting,
     resolutionTagsInLists: resolutionTagsInLists ?? this.resolutionTagsInLists,
@@ -99,6 +106,7 @@ class LokalAppearance {
     'performanceMode': performanceMode,
     'ultraPerformanceMode': ultraPerformanceMode,
     'fullscreenCover': fullscreenCover,
+    'rotatingCd': rotatingCd,
     'unboxedPlayerControls': unboxedPlayerControls,
     'showHomeGreeting': showHomeGreeting,
     'resolutionTagsInLists': resolutionTagsInLists,
@@ -119,6 +127,7 @@ class LokalAppearance {
           (json['performanceMode'] as bool? ?? true),
       ultraPerformanceMode: json['ultraPerformanceMode'] as bool? ?? false,
       fullscreenCover: json['fullscreenCover'] as bool? ?? false,
+      rotatingCd: json['rotatingCd'] == true,
       unboxedPlayerControls: json['unboxedPlayerControls'] as bool? ?? false,
       showHomeGreeting: json['showHomeGreeting'] != false,
       resolutionTagsInLists: json['resolutionTagsInLists'] == true,
@@ -135,6 +144,7 @@ class LokalAppearance {
       other.performanceMode == performanceMode &&
       other.ultraPerformanceMode == ultraPerformanceMode &&
       other.fullscreenCover == fullscreenCover &&
+      other.rotatingCd == rotatingCd &&
       other.unboxedPlayerControls == unboxedPlayerControls &&
       other.showHomeGreeting == showHomeGreeting &&
       other.resolutionTagsInLists == resolutionTagsInLists &&
@@ -148,6 +158,7 @@ class LokalAppearance {
     performanceMode,
     ultraPerformanceMode,
     fullscreenCover,
+    rotatingCd,
     unboxedPlayerControls,
     showHomeGreeting,
     resolutionTagsInLists,
@@ -246,6 +257,9 @@ class LokalAppearanceNotifier extends Notifier<LokalAppearance> {
 
   Future<void> setFullscreenCover(bool value) =>
       _commit(state.copyWith(fullscreenCover: value));
+
+  Future<void> setRotatingCd(bool value) =>
+      _commit(state.copyWith(rotatingCd: value));
 
   Future<void> setResolutionTagsInLists(bool value) =>
       _commit(state.copyWith(resolutionTagsInLists: value));

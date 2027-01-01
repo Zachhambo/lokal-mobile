@@ -26,12 +26,23 @@ class FullPlayerHeader extends StatelessWidget {
     required this.onOutput,
     required this.onMore,
     this.brightArtwork = false,
+    this.albumTitle,
+    this.onAlbumTap,
   });
 
+  /// Names the current audio output; shown as the output button's tooltip and
+  /// accessibility label.
   final String deviceLabel;
   final IconData outputIcon;
   final Song song;
   final VoidCallback onClose, onOutput, onMore;
+
+  /// The album the song is playing from. Shown as the centered context label;
+  /// without one the label reads "Now playing" above the song title.
+  final String? albumTitle;
+
+  /// Opens the album when the context label is tapped.
+  final VoidCallback? onAlbumTap;
 
   /// True when a bright full-bleed cover is directly behind the controls.
   /// Dark gradient/background modes keep the white foreground.
@@ -71,96 +82,100 @@ class FullPlayerHeader extends StatelessWidget {
     builder: (context, brightness, _) => _buildHeader(brightness),
   );
 
+  /// Clean, purposeful header: minimize, what is playing from, then output
+  /// and more. Visual-mode controls live in the appearance settings instead.
   Widget _buildHeader(double brightness) => SizedBox(
     height: 58,
     child: BackdropGroup(
-      child: Stack(
-        alignment: Alignment.center,
+      child: Row(
         children: [
-          Positioned(
-            left: 0,
-            top: 7,
-            child: _action(
-              LucideIcons.chevronLeft,
-              lokalText('Back'),
-              onClose,
-              brightness,
-            ),
+          _action(
+            LucideIcons.chevronDown,
+            lokalText('Minimize player'),
+            onClose,
+            brightness,
           ),
-          Padding(
-            // The right-hand Download + More cluster is wider than Back.
-            // Reserve equal space on both sides to center the output pill.
-            padding: const EdgeInsets.symmetric(horizontal: 102),
-            child: Center(
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 215),
-                child: _surface(
-                  label: deviceLabel,
-                  onTap: onOutput,
-                  child: ConstrainedBox(
-                    constraints: const BoxConstraints(minHeight: 44),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 12,
-                        vertical: 9,
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(
-                            outputIcon,
-                            size: 17,
-                            color: _foreground(brightness),
-                            shadows: _glyphShadow(brightness),
-                          ),
-                          const SizedBox(width: 8),
-                          Flexible(
-                            child: Text(
-                              deviceLabel,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                fontFamily: 'CalSans',
-                                fontSize: 13,
-                                fontWeight: FontWeight.w600,
-                                color: _foreground(brightness),
-                                shadows: _glyphShadow(brightness),
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ),
+          const SizedBox(width: 8),
+          Expanded(child: Center(child: _contextLabel(brightness))),
+          const SizedBox(width: 8),
+          _action(outputIcon, deviceLabel, onOutput, brightness),
+          const SizedBox(width: 6),
+          FullPlayerLibraryAction(
+            song: song,
+            builder: (icon, label, onTap) =>
+                _action(icon, label, onTap, brightness),
           ),
-          Positioned(
-            right: 0,
-            top: 7,
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                FullPlayerLibraryAction(
-                  song: song,
-                  builder: (icon, label, onTap) =>
-                      _action(icon, label, onTap, brightness),
-                ),
-                const SizedBox(width: 6),
-                _action(
-                  Icons.more_vert,
-                  lokalText('More options'),
-                  onMore,
-                  brightness,
-                ),
-              ],
-            ),
+          const SizedBox(width: 6),
+          _action(
+            Icons.more_vert,
+            lokalText('More options'),
+            onMore,
+            brightness,
           ),
         ],
       ),
     ),
   );
+
+  Widget _contextLabel(double brightness) {
+    final trimmed = albumTitle?.trim();
+    final String? album = (trimmed == null || trimmed.isEmpty) ? null : trimmed;
+    final hasAlbum = album != null;
+    final foreground = _foreground(brightness);
+    final label = MediaQuery.withClampedTextScaling(
+      // A context hint, not a control: keep it inside the 58 dp header.
+      maxScaleFactor: 1.3,
+      child: ConstrainedBox(
+      constraints: const BoxConstraints(minHeight: 44, maxWidth: 240),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          Text(
+            lokalText(hasAlbum ? 'PLAYING FROM ALBUM' : 'NOW PLAYING'),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontFamily: 'CalSans',
+              fontSize: 10,
+              fontWeight: FontWeight.w600,
+              letterSpacing: 1.4,
+              color: foreground.withValues(alpha: .62),
+              shadows: _glyphShadow(brightness),
+            ),
+          ),
+          Text(
+            album ?? song.title,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontFamily: 'CalSans',
+              fontSize: 13,
+              fontWeight: FontWeight.w500,
+              color: foreground,
+              shadows: _glyphShadow(brightness),
+            ),
+          ),
+        ],
+      ),
+      ),
+    );
+    if (album == null || onAlbumTap == null) return label;
+    return Semantics(
+      button: true,
+      label: lokalText('Open album {arg0}', args: {'arg0': album}),
+      onTap: onAlbumTap,
+      excludeSemantics: true,
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(12),
+          onTap: onAlbumTap,
+          child: label,
+        ),
+      ),
+    );
+  }
 
   Widget _action(
     IconData icon,

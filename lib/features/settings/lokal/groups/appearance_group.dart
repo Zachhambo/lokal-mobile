@@ -196,6 +196,14 @@ List<LokalSettingsSection> appearanceSettings(
           value: appearance.fullscreenCover,
           onChanged: look.setFullscreenCover,
         ),
+        LokalSettingRow.toggle(
+          label: lokalText('Rotating CD cover'),
+          description: lokalText(
+            'Show the full-player cover as a spinning CD while music plays. It pauses with playback and in Ultra performance mode, and shows the still cover instead of Canvas. Fullscreen cover and video keep their own presentation.',
+          ),
+          value: appearance.rotatingCd,
+          onChanged: look.setRotatingCd,
+        ),
         if (Platform.isIOS)
           LokalSettingRow(
             label: lokalText('Video quality'),
