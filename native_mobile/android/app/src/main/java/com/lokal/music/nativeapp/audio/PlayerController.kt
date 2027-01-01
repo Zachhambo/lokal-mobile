@@ -4710,6 +4710,8 @@ class PlayerController(
                     else cur.copy(onlineLoadingStatus = null)
                 }
             }
+        }
+    }
 
             fun downloadTrackToMusic(
                 track: Track,
@@ -4824,8 +4826,6 @@ class PlayerController(
                         }
                     }
                 }
-            }
-        }
     }
 
     fun playRadioStation(station: RadioStation) {
