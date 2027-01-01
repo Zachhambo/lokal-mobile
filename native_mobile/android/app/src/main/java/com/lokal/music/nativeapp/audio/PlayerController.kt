@@ -1687,7 +1687,8 @@ class PlayerController(
             controller.shuffleModeEnabled = false
             controller.setMediaItems(mediaItems, safeIndex, startPositionMs)
             controller.prepare()
-            controller.setPlaybackParameters(PlaybackParameters(_state.value.playbackSpeed))
+            val speed = _state.value.playbackSpeed
+            controller.setPlaybackParameters(PlaybackParameters(speed, speed))
             if (autoPlay) controller.play() else controller.pause()
         } else {
             pendingQueueApply = PendingQueueApply(
@@ -2267,7 +2268,7 @@ class PlayerController(
 
     fun setPlaybackSpeed(speed: Float) {
         val clamped = speed.coerceIn(0.5f, 2.0f)
-        mediaController?.setPlaybackParameters(PlaybackParameters(clamped))
+        mediaController?.setPlaybackParameters(PlaybackParameters(clamped, clamped))
         _state.update { it.copy(playbackSpeed = clamped) }
         _state.value.currentTrack?.let { updateSignalPath(it) }
     }
@@ -2415,7 +2416,7 @@ class PlayerController(
         if (enabled) {
             applyAndroidEqualizer()
             AudioEngineService.setSkipSilence(false)
-            mediaController?.setPlaybackParameters(PlaybackParameters(1.0f))
+            mediaController?.setPlaybackParameters(PlaybackParameters(1.0f, 1.0f))
         } else {
             usbBitPerfect.clear()
         }
