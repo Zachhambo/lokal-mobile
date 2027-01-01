@@ -4776,6 +4776,8 @@ class PlayerController(
                     }
                 }
 
+            }
+
                 fun importDownloadedFileToMusic(
                     sourceFile: File,
                     track: Track,
@@ -4826,7 +4828,6 @@ class PlayerController(
                         }
                     }
                 }
-    }
 
     fun playRadioStation(station: RadioStation) {
         _state.update {
