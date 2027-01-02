@@ -533,15 +533,6 @@ fun SettingsScreen(
                                     SettingsToggleRow("Prioritize Syllable-Synced Lyrics", "Highlight word-by-word karaoke timing when available", state.prioritizeSyllableLyrics) { controller.setLyricsDisplayPrefs(prioritizeSyllable = it) }
 
                                     HorizontalDivider(color = palette.border)
-                                    SettingsPillChoiceRow(
-                                        title = "Playback Speed",
-                                        subtitle = if (bpLocked) "Locked at 1.00× in Bit-Perfect mode" else "Current: ${"%.2fx".format(state.playbackSpeed)}",
-                                        options = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f).map { it to "${"%.2g".format(it)}×" },
-                                        selected = if (bpLocked) 1.0f else listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f).minBy { abs(it - state.playbackSpeed) },
-                                        onSelect = { if (!bpLocked) controller.setPlaybackSpeed(it) }
-                                    )
-
-                                    HorizontalDivider(color = palette.border)
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
                                         horizontalArrangement = Arrangement.SpaceBetween,

@@ -45,7 +45,8 @@ private enum class SearchScopeTab(val label: String) {
     LIBRARY("Local Library"),
     ONLINE("Online"),
     ALBUMS("Albums"),
-    ARTISTS("Artists")
+    ARTISTS("Artists"),
+    FOLDERS("Folders")
 }
 
 @Composable
@@ -122,6 +123,16 @@ fun SearchScreen(
             .entries
             .filter { (artist, _) -> q.isBlank() || artist.lowercase().contains(q) }
             .take(12)
+    }
+    val matchedFolders = remember(state.tracks, q) {
+        state.tracks
+            .groupBy { it.folderPath.ifBlank { "Music" } }
+            .entries
+            .filter { (folder, tracks) ->
+                q.isBlank() || folder.lowercase().contains(q) ||
+                    tracks.any { it.title.lowercase().contains(q) }
+            }
+            .sortedBy { it.key.lowercase() }
     }
 
     LazyColumn(
@@ -637,6 +648,38 @@ fun SearchScreen(
                         Text("${list.size} local tracks", fontSize = LokalType.Small, color = palette.textSecondary)
                     }
                     Icon(Icons.Default.PlayArrow, "Play", tint = palette.accent)
+                }
+            }
+
+            if ((scope == SearchScopeTab.ALL || scope == SearchScopeTab.FOLDERS) && matchedFolders.isNotEmpty()) {
+                item {
+                    Text("Folders (${matchedFolders.size})", style = MaterialTheme.typography.titleLarge, color = palette.textPrimary)
+                }
+                items(matchedFolders, key = { "folder_${it.key}" }) { (folderName, tracks) ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .lokalSurface(cornerRadius = LokalRadius.Lg)
+                            .clickable { controller.playQueue(tracks, 0, source = folderName) }
+                            .padding(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clip(RoundedCornerShape(LokalRadius.Sm))
+                                .background(palette.accent.copy(alpha = 0.14f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Default.Folder, null, tint = palette.accent)
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(folderName, style = MaterialTheme.typography.titleMedium, color = palette.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text("${tracks.size} local tracks", fontSize = LokalType.Small, color = palette.textSecondary)
+                        }
+                        Icon(Icons.Default.PlayArrow, "Play folder", tint = palette.accent)
+                    }
                 }
             }
         }

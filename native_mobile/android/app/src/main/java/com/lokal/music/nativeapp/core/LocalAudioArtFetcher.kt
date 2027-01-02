@@ -453,16 +453,27 @@ class LocalAudioArtFetcher(
     @Suppress("DEPRECATION")
     private fun decodeFolderCover(trackUri: Uri, maxDim: Int): Bitmap? {
         return runCatching {
-            val dataPath = context.contentResolver.query(
+            val queriedPath = context.contentResolver.query(
                 trackUri,
                 arrayOf(MediaStore.Audio.Media.DATA),
                 null,
                 null,
                 null
             )?.use { cursor ->
-                if (cursor.moveToFirst()) cursor.getString(0) else null
-            } ?: return@runCatching null
+                if (cursor.moveToFirst() && !cursor.isNull(0)) cursor.getString(0) else null
+            }
+            val dataPath = queriedPath.takeUnless { it.isNullOrBlank() }
+                ?: resolveTrackPathViaFd(trackUri)
+            if (dataPath.isNullOrBlank()) return@runCatching null
             decodeFolderCoverFromFile(File(dataPath), maxDim)
+        }.getOrNull()
+    }
+
+    private fun resolveTrackPathViaFd(trackUri: Uri): String? {
+        return runCatching {
+            context.contentResolver.openFileDescriptor(trackUri, "r")?.use { pfd ->
+                android.system.Os.readlink("/proc/self/fd/${pfd.fd}")
+            }
         }.getOrNull()
     }
 

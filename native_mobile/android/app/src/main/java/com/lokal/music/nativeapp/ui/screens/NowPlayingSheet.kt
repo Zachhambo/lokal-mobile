@@ -226,6 +226,7 @@ fun NowPlayingFullSheet(
 
     var rightMode by remember { mutableStateOf(RightStageMode.LYRICS) }
     var mobileOverlayOpen by remember { mutableStateOf(false) }
+    var speedDialogOpen by remember { mutableStateOf(false) }
     var videoStageOpen by remember { mutableStateOf(false) }
     var videoFillMode by remember { mutableStateOf(false) }
     var streamedDownloadBusy by remember { mutableStateOf(false) }
@@ -1117,11 +1118,6 @@ fun NowPlayingFullSheet(
                                             }
                                         }
 
-                                        val heartScale by animateFloatAsState(
-                                            targetValue = if (track.liked) 1.15f else 1.0f,
-                                            animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
-                                            label = "playerHeartScale"
-                                        )
                                         Box(
                                             modifier = Modifier
                                                 .size(40.dp)
@@ -1130,16 +1126,65 @@ fun NowPlayingFullSheet(
                                                 .border(1.dp, Color.White.copy(alpha = 0.12f), CircleShape)
                                                 .clickable {
                                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                    controller.toggleLike(track.id)
+                                                    speedDialogOpen = true
                                                 },
                                             contentAlignment = Alignment.Center
                                         ) {
                                             Icon(
-                                                imageVector = if (track.liked) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
-                                                contentDescription = "Favorite",
-                                                tint = if (track.liked) palette.accent else Color.White.copy(alpha = 0.85f),
-                                                modifier = Modifier.size(20.dp).scale(heartScale)
+                                                imageVector = Icons.Default.Speed,
+                                                contentDescription = "Playback speed",
+                                                tint = palette.accent,
+                                                modifier = Modifier.size(20.dp)
                                             )
+                                        }
+                                        if (speedDialogOpen) {
+                                            Dialog(onDismissRequest = { speedDialogOpen = false }) {
+                                                Surface(
+                                                    shape = RoundedCornerShape(LokalRadius.Xl),
+                                                    color = palette.surfaceElevated,
+                                                    tonalElevation = 8.dp
+                                                ) {
+                                                    Column(
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .padding(20.dp),
+                                                        verticalArrangement = Arrangement.spacedBy(14.dp)
+                                                    ) {
+                                                        Text(
+                                                            "Playback Speed",
+                                                            fontFamily = CalSansFontFamily,
+                                                            fontSize = LokalType.TitleLarge,
+                                                            fontWeight = FontWeight.Bold,
+                                                            color = palette.textPrimary
+                                                        )
+                                                        Text(
+                                                            "${"%.2f".format(state.playbackSpeed)}×",
+                                                            fontFamily = DMMonoFontFamily,
+                                                            fontSize = LokalType.TitleLarge,
+                                                            color = palette.accent,
+                                                            modifier = Modifier.align(Alignment.CenterHorizontally)
+                                                        )
+                                                        Slider(
+                                                            value = state.playbackSpeed,
+                                                            onValueChange = { controller.setPlaybackSpeed(it) },
+                                                            valueRange = 0.5f..2f,
+                                                            steps = 149,
+                                                            colors = SliderDefaults.colors(
+                                                                thumbColor = palette.accent,
+                                                                activeTrackColor = palette.accent,
+                                                                inactiveTrackColor = palette.border2
+                                                            )
+                                                        )
+                                                        Row(
+                                                            modifier = Modifier.fillMaxWidth(),
+                                                            horizontalArrangement = Arrangement.SpaceBetween
+                                                        ) {
+                                                            Text("0.50×", fontFamily = DMMonoFontFamily, fontSize = LokalType.Caption, color = palette.textMuted)
+                                                            Text("2.00×", fontFamily = DMMonoFontFamily, fontSize = LokalType.Caption, color = palette.textMuted)
+                                                        }
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
 

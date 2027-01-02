@@ -276,6 +276,8 @@ class PlayerController(
     private var dlnaPollJob: Job? = null
     private var radioSearchJob: Job? = null
     private var radioSearchSeq: Int = 0
+    private var librarySearchJob: Job? = null
+    private var librarySearchSeq: Int = 0
     private var radioNowPlayingJob: Job? = null
     private data class CachedMotionEntry(val result: MotionCoverResult?)
     private var motionCoverJob: Job? = null
@@ -1350,10 +1352,20 @@ class PlayerController(
     }
 
     fun updateSearchQuery(query: String) {
-        _state.update { it.copy(searchQuery = query) }
-        scope.launch(Dispatchers.IO) {
+        librarySearchJob?.cancel()
+        val seq = ++librarySearchSeq
+        val normalized = query.trim()
+        _state.update {
+            it.copy(
+                searchQuery = query,
+                filteredTracks = if (normalized.isEmpty()) it.tracks else it.filteredTracks
+            )
+        }
+        librarySearchJob = scope.launch(Dispatchers.IO) {
             val hits = core.searchTracks(query)
-            _state.update { it.copy(filteredTracks = hits) }
+            if (seq == librarySearchSeq) {
+                _state.update { it.copy(filteredTracks = hits) }
+            }
         }
     }
 

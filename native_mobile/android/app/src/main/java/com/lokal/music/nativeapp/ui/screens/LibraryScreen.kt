@@ -1171,6 +1171,49 @@ fun LibraryScreen(
                                     Text("Shuffle", color = palette.textPrimary)
                                 }
                             }
+
+                            val heroTrack = recursiveTracks.firstOrNull()
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 18.dp, vertical = 10.dp)
+                                    .lokalSurface(cornerRadius = LokalRadius.Lg)
+                                    .padding(14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(14.dp)
+                            ) {
+                                TrackArtwork(
+                                    artworkUri = heroTrack?.artworkUri,
+                                    size = 96.dp,
+                                    cornerRadius = LokalRadius.Md,
+                                    seed = currentFolderPath
+                                )
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Text(
+                                        currentFolderPath!!.substringAfterLast('/'),
+                                        style = MaterialTheme.typography.headlineSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = palette.textPrimary,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        "${recursiveTracks.size} track${if (recursiveTracks.size == 1) "" else "s"}",
+                                        fontSize = LokalType.Body,
+                                        color = palette.textSecondary
+                                    )
+                                    Text(
+                                        currentFolderPath!!,
+                                        fontSize = LokalType.Small,
+                                        color = palette.textMuted,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
                         }
 
                         LazyColumn(
