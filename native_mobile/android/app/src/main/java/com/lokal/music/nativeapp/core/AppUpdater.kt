@@ -44,16 +44,17 @@ sealed class UpdateFlowState {
 
 /**
  * Full in-app Android update flow matching Flutter's `GithubUpdateService` + `LokalUpdateSheet`:
- * 1. Queries GitHub `/repos/lokal-music/Mobile/releases/latest` + `full-metadata.json`
+ * 1. Queries GitHub `/repos/Zachhambo/lokal-mobile/releases/latest` + `full-metadata.json`
  * 2. Validates canonical GitHub release asset URLs and SHA-256 checksum format
  * 3. Streams APK into app-private `cacheDir/updates/` with live download progress
  * 4. Verifies SHA-256 digest before launching Android's package installer via FileProvider
  */
 object AppUpdater {
-    private const val DIRECT_META_URL = "https://github.com/lokal-music/mobile/releases/download/mobile/full-metadata.json"
-    private const val DIRECT_RELEASE_BASE = "https://github.com/lokal-music/mobile/releases/download/mobile"
-    private const val LATEST_API = "https://api.github.com/repos/lokal-music/Mobile/releases/latest"
+    private const val DIRECT_META_URL = "https://github.com/Zachhambo/lokal-mobile/releases/download/mobile/full-metadata.json"
+    private const val DIRECT_RELEASE_BASE = "https://github.com/Zachhambo/lokal-mobile/releases/download/mobile"
+    private const val LATEST_API = "https://api.github.com/repos/Zachhambo/lokal-mobile/releases/latest"
     private val ALLOWED_REPOS = setOf(
+        "zachhambo/lokal-mobile",
         "lokal-music/mobile",
         "lokal-music/lokal-mobile",
         "lokal-konnekt/lokal-mobile"
@@ -128,7 +129,7 @@ object AppUpdater {
                         downloadUrl = apkUrl,
                         sha256 = sha256,
                         notes = notes,
-                        pageUrl = "https://github.com/lokal-music/mobile/releases/tag/mobile"
+                        pageUrl = "https://github.com/Zachhambo/lokal-mobile/releases/tag/mobile"
                     )
                 }
 
@@ -170,7 +171,7 @@ object AppUpdater {
                     downloadUrl = apkUrl,
                     sha256 = sha256,
                     notes = rel.optString("body", "").trim(),
-                    pageUrl = rel.optString("html_url", "https://github.com/lokal-music/Mobile/releases/latest")
+                    pageUrl = rel.optString("html_url", "https://github.com/Zachhambo/lokal-mobile/releases/latest")
                 )
             }
         }
